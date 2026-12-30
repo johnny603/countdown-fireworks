@@ -103,9 +103,12 @@ stronger terminal-bell ticks in the final ten seconds and an event-completion
 chime. A chime file can be selected with `--chime FILE`; it plays alongside
 configured celebration music. `--mute` overrides all audio options. Music is off
 by default and reports playback problems without interrupting the countdown or
-fireworks. Music uses `afplay`; YouTube audio is downloaded by `yt-dlp` to a
-temporary directory and removed when playback ends. Terminal bells are only
-emitted to interactive terminals.
+fireworks. Music uses `afplay`; YouTube downloads and queue preloads run in the
+background. Validated audio is cached under `~/.cache/countdown-fireworks/youtube`
+(or `$XDG_CACHE_HOME/countdown-fireworks/youtube`), retained between plays, and
+pruned by age and size. Interactive queue controls report extraction, download,
+and retry status without writing from the worker threads. Terminal bells are
+only emitted to interactive terminals.
 
 When a countdown is running in an interactive terminal, queue controls accept
 line commands without pausing countdown updates:
@@ -195,7 +198,7 @@ Run the standard-library unit and integration-focused tests from the repository 
 python -m unittest discover -s tests -v
 ```
 
-Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, audio queue rotation and exhaustion, mocked afplay/yt-dlp playback, pause/resume and process cleanup, volume transitions, final countdown sounds, celebration playback, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. Tests do not wait for a live countdown, download YouTube media, or require an interactive terminal.
+Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, audio queue rotation and exhaustion, mocked afplay/yt-dlp playback and background downloads, caching, progress, retries, preloading, pause/resume and process cleanup, volume transitions, final countdown sounds, celebration playback, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. Tests do not wait for a live countdown, download YouTube media, or require audio hardware or an interactive terminal.
 
 ## Troubleshooting
 

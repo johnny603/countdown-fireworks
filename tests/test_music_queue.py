@@ -184,6 +184,19 @@ class MusicQueueTests(unittest.TestCase):
         self.assertEqual(audio.playback_status, "playing")
         self.assertIn("Added at queue position", output.getvalue())
 
+    def test_controller_delivers_download_status_through_queue_terminal_view(self):
+        output = io.StringIO()
+        queue_view = QueueTerminalView(io.StringIO(), output)
+        audio = AudioView(player=Mock(), music_enabled=True)
+        audio._set_download_status("Downloading track 2/5 — 45%")
+        controller = ApplicationController(
+            Mock(), Mock(), audio_view=audio, queue_view=queue_view
+        )
+
+        controller._audio_update(0, None)
+
+        self.assertIn("Downloading track 2/5 — 45%", output.getvalue())
+
     def test_interface_reads_a_submitted_keyboard_command(self):
         with tempfile.TemporaryFile(mode="w+") as input_stream:
             input_stream.write("l\n")

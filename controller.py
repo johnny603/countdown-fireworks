@@ -112,6 +112,9 @@ class ApplicationController:
             return None
         self.audio_view.check_playback()
         if self.queue_view is not None:
+            download_status = self.audio_view.consume_download_status()
+            if download_status is not None:
+                self.queue_view.message(download_status)
             command = self.queue_view.poll()
             if command and not self._handle_queue_command(command):
                 return False

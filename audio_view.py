@@ -1,6 +1,7 @@
 """Optional music and sound presentation for countdown events."""
 
 import json
+import importlib
 import os
 import shutil
 import signal
@@ -11,6 +12,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
+from types import ModuleType
 from typing import Protocol, TextIO
 
 from music_queue import (
@@ -18,6 +21,24 @@ from music_queue import (
     extract_youtube_video_id,
     is_youtube_url,
 )
+
+
+def _load_yt_dlp() -> ModuleType:
+    return importlib.import_module("yt_dlp")
+
+
+class _YtDlpLogger:
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+
+    def debug(self, _message: str) -> None:
+        return
+
+    def warning(self, message: str) -> None:
+        return
+
+    def error(self, message: str) -> None:
+        self.errors.append(message)
 
 
 class AudioPlayer(Protocol):
@@ -133,7 +154,7 @@ class MPVAudioPlayer:
 
 
 class AfplayPlayer:
-    """Play local files with macOS afplay and YouTube audio via yt-dlp."""
+    """Play local files with macOS afplay and cache YouTube audio via yt-dlp."""
 
     supports_live_volume = False
     _YOUTUBE_FORMATS = (
@@ -141,8 +162,13 @@ class AfplayPlayer:
         "bestaudio[ext=aiff]/bestaudio[ext=caf]"
     )
     _TEST_SOUND = "/System/Library/Sounds/Glass.aiff"
+    _DOWNLOAD_ATTEMPTS = 3
+    _CACHE_MAX_BYTES = 500 * 1024 * 1024
+    _CACHE_MAX_AGE = 30 * 24 * 60 * 60
 
-    def __init__(self, executable: str | None = None) -> None:
+    def __init__(
+        self, executable: str | None = None, cache_directory: str | None = None
+    ) -> None:
         if executable is None and sys.platform != "darwin":
             raise RuntimeError("afplay music playback is available only on macOS.")
         self.executable = executable or shutil.which("afplay")
@@ -150,9 +176,17 @@ class AfplayPlayer:
             raise RuntimeError("The macOS afplay executable was not found.")
         self._process: subprocess.Popen[bytes] | None = None
         self._cache: tempfile.TemporaryDirectory[str] | None = None
-        self._youtube_cache_directory: tempfile.TemporaryDirectory[str] | None = None
-        self._youtube_cache: dict[str, str] = {}
-        self._preserve_youtube_cache = False
+        if cache_directory is None:
+            cache_root = os.environ.get(
+                "XDG_CACHE_HOME", os.path.join(Path.home(), ".cache")
+            )
+            cache_directory = os.path.join(
+                cache_root, "countdown-fireworks", "youtube"
+            )
+        self._youtube_cache_directory = Path(cache_directory)
+        self._youtube_locks: dict[str, threading.Lock] = {}
+        self._youtube_locks_lock = threading.Lock()
+        self._youtube_cache_lock = threading.Lock()
         self._play_path: str | None = None
         self._loop = False
         self._volume = 70
@@ -165,11 +199,7 @@ class AfplayPlayer:
         if "://" in path and not is_youtube_url(path):
             raise ValueError("Only HTTPS YouTube URLs are supported.")
 
-        self._preserve_youtube_cache = True
-        try:
-            self.stop()
-        finally:
-            self._preserve_youtube_cache = False
+        self.stop()
         self._volume = volume
         self._loop = loop
         try:
@@ -267,86 +297,280 @@ class AfplayPlayer:
             )
 
     def _download_youtube_audio(self, url: str) -> str:
+        return self.prepare_youtube_audio(url)
+
+    def prepare_youtube_audio(
+        self,
+        url: str,
+        progress: Callable[[str, int | None], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
+        """Return a validated cached file, downloading atomically when needed."""
         try:
             video_id = extract_youtube_video_id(url)
         except ValueError as exc:
             raise RuntimeError(f"Invalid YouTube URL: {exc}") from exc
 
-        if self._youtube_cache_directory is None:
-            self._youtube_cache_directory = tempfile.TemporaryDirectory(
-                prefix="countdown-youtube-cache-"
-            )
-        cache_directory = self._youtube_cache_directory.name
-        cached = self._youtube_cache.get(video_id)
-        if cached and os.path.isfile(cached) and os.path.getsize(cached) > 0:
-            return cached
+        with self._youtube_locks_lock:
+            download_lock = self._youtube_locks.setdefault(video_id, threading.Lock())
+        with download_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _DownloadCancelled()
+            with self._youtube_cache_lock:
+                cached = self._cached_youtube_file(video_id)
+            if cached is not None:
+                if progress:
+                    progress("Download complete", 100)
+                return str(cached)
 
-        output_template = os.path.join(cache_directory, f"{video_id}.%(ext)s")
+            try:
+                self._youtube_cache_directory.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise RuntimeError(f"Could not create YouTube cache: {exc}") from exc
+            self._cleanup_stale_downloads()
+            if progress:
+                progress("Extracting YouTube audio...", None)
+
+            try:
+                yt_dlp = _load_yt_dlp()
+            except ImportError as exc:
+                raise RuntimeError(
+                    "YouTube playback requires yt-dlp; install it with "
+                    "'python -m pip install yt-dlp'."
+                ) from exc
+
+            last_error: Exception | None = None
+            for attempt in range(self._DOWNLOAD_ATTEMPTS):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _DownloadCancelled()
+                temporary_directory = tempfile.mkdtemp(
+                    prefix=f".{video_id}-", dir=self._youtube_cache_directory
+                )
+                try:
+                    logger = _YtDlpLogger()
+                    options = {
+                        "format": self._YOUTUBE_FORMATS,
+                        "outtmpl": os.path.join(
+                            temporary_directory, f"{video_id}.%(ext)s"
+                        ),
+                        "noplaylist": True,
+                        "quiet": True,
+                        "no_warnings": True,
+                        "socket_timeout": 20,
+                        "retries": 0,
+                        "fragment_retries": 0,
+                        "extractor_retries": 0,
+                        "logger": logger,
+                        "progress_hooks": [
+                            lambda state: self._report_youtube_progress(
+                                state, progress, cancel_event
+                            )
+                        ],
+                    }
+                    with yt_dlp.YoutubeDL(options) as downloader:
+                        result = downloader.download(
+                            [f"https://www.youtube.com/watch?v={video_id}"]
+                        )
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise _DownloadCancelled()
+                    if result not in (None, 0):
+                        raise RuntimeError(
+                            logger.errors[-1]
+                            if logger.errors
+                            else f"yt-dlp exited with status {result}."
+                        )
+                    downloaded = [
+                        path
+                        for path in Path(temporary_directory).glob(f"{video_id}.*")
+                        if path.is_file() and self._is_valid_audio_file(path)
+                    ]
+                    if not downloaded:
+                        raise RuntimeError(
+                            "yt-dlp did not produce a valid "
+                            "afplay-compatible audio file."
+                        )
+                    selected = downloaded[0]
+                    destination = self._youtube_cache_directory / selected.name
+                    with self._youtube_cache_lock:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise _DownloadCancelled()
+                        os.replace(selected, destination)
+                        self._prune_youtube_cache(destination)
+                    if progress:
+                        progress("Download complete", 100)
+                    return str(destination)
+                except _DownloadCancelled:
+                    raise
+                except Exception as exc:
+                    last_error = exc
+                    if not self._is_transient_download_error(exc):
+                        raise self._youtube_download_error(exc) from exc
+                    if attempt + 1 >= self._DOWNLOAD_ATTEMPTS:
+                        break
+                    if progress:
+                        progress("Download failed — retrying", None)
+                    if cancel_event is not None and cancel_event.wait(
+                        0.25 * (2**attempt)
+                    ):
+                        raise _DownloadCancelled()
+                    if cancel_event is None:
+                        time.sleep(0.25 * (2**attempt))
+                finally:
+                    shutil.rmtree(temporary_directory, ignore_errors=True)
+            assert last_error is not None
+            raise self._youtube_download_error(last_error) from last_error
+
+    @staticmethod
+    def _report_youtube_progress(
+        state: dict[str, object],
+        callback: Callable[[str, int | None], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _DownloadCancelled()
+        if callback is None:
+            return
+        if state.get("status") == "finished":
+            callback("Downloading", 100)
+            return
+        if state.get("status") != "downloading":
+            return
+        downloaded = state.get("downloaded_bytes")
+        total = state.get("total_bytes") or state.get("total_bytes_estimate")
+        percent = (
+            min(100, max(0, round(int(downloaded) * 100 / int(total))))
+            if downloaded is not None and total
+            else None
+        )
+        callback("Downloading", percent)
+
+    def _cached_youtube_file(self, video_id: str) -> Path | None:
         try:
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "yt_dlp",
-                    "--no-playlist",
-                    "--no-warnings",
-                    "--format",
-                    self._YOUTUBE_FORMATS,
-                    "--output",
-                    output_template,
-                    url,
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=300,
-                check=False,
+            candidates = self._youtube_cache_directory.glob(f"{video_id}.*")
+            for candidate in candidates:
+                if candidate.is_file() and self._is_valid_audio_file(candidate):
+                    return candidate
+                if candidate.is_file():
+                    candidate.unlink(missing_ok=True)
+        except OSError:
+            return None
+        return None
+
+    @staticmethod
+    def _is_valid_audio_file(path: Path) -> bool:
+        try:
+            if not path.is_file() or path.stat().st_size < 8:
+                return False
+            with path.open("rb") as audio_file:
+                header = audio_file.read(16)
+        except OSError:
+            return False
+        suffix = path.suffix.lower()
+        if suffix == ".mp3":
+            return header.startswith(b"ID3") or (
+                header[0] == 0xFF and header[1] & 0xE0 == 0xE0
             )
-            if result.returncode != 0:
-                detail = (result.stderr or "").strip()
-                if "No module named yt_dlp" in detail:
-                    raise RuntimeError(
-                        "YouTube playback requires yt-dlp; install it with "
-                        "'python -m pip install yt-dlp'."
-                    )
-                lowered = detail.lower()
-                if "403" in lowered or "forbidden" in lowered:
-                    raise RuntimeError(
-                        "YouTube returned HTTP 403 while extracting audio."
-                    )
-                if any(word in lowered for word in ("private", "login")):
-                    raise RuntimeError("This YouTube video is private or restricted.")
-                if any(word in lowered for word in ("deleted", "not available", "unavailable")):
-                    raise RuntimeError("This YouTube video is unavailable or deleted.")
-                if "requested format is not available" in lowered:
-                    raise RuntimeError("No compatible audio-only format is available.")
-                if "network" in lowered or "timed out" in lowered or "connection" in lowered:
-                    raise RuntimeError(f"YouTube network failure: {detail[-500:]}")
-                raise RuntimeError(
-                    "Could not download or extract YouTube audio"
-                    + (f": {detail[-500:]}" if detail else ".")
-                )
-            downloaded = [
-                os.path.join(cache_directory, name)
-                for name in os.listdir(cache_directory)
-                if name.startswith(video_id + ".")
-                and os.path.isfile(os.path.join(cache_directory, name))
-                and os.path.getsize(os.path.join(cache_directory, name)) > 0
-            ]
-            if not downloaded:
-                raise RuntimeError(
-                    "yt-dlp did not produce an afplay-compatible audio file."
-                )
-            selected = downloaded[0]
-            self._youtube_cache[video_id] = selected
-            return selected
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                "Timed out while downloading YouTube audio."
-            ) from exc
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            raise
+        if suffix == ".wav":
+            return header.startswith(b"RIFF") and header[8:12] == b"WAVE"
+        if suffix in {".aif", ".aiff"}:
+            return header.startswith(b"FORM") and header[8:12] in {b"AIFF", b"AIFC"}
+        if suffix == ".caf":
+            return header.startswith(b"caff")
+        if suffix == ".m4a":
+            return header[4:8] == b"ftyp"
+        return False
+
+    @staticmethod
+    def _is_transient_download_error(error: Exception) -> bool:
+        detail = str(error).lower()
+        permanent_markers = (
+            "private",
+            "deleted",
+            "unavailable",
+            "not available",
+            "video unavailable",
+            "login required",
+            "unsupported url",
+            "requested format is not available",
+        )
+        if any(marker in detail for marker in permanent_markers):
+            return False
+        transient_markers = (
+            "403",
+            "forbidden",
+            "429",
+            "500",
+            "502",
+            "503",
+            "504",
+            "timed out",
+            "timeout",
+            "connection",
+            "network",
+            "temporary",
+            "reset by peer",
+            "remote end closed",
+        )
+        return isinstance(error, (OSError, TimeoutError)) or any(
+            marker in detail for marker in transient_markers
+        )
+
+    @staticmethod
+    def _youtube_download_error(error: Exception) -> RuntimeError:
+        detail = str(error).strip()
+        lowered = detail.lower()
+        if "private" in lowered or "login required" in lowered:
+            message = "This YouTube video is private or restricted."
+        elif any(
+            word in lowered for word in ("deleted", "unavailable", "not available")
+        ):
+            message = "This YouTube video is unavailable or deleted."
+        elif "requested format is not available" in lowered:
+            message = "No compatible audio-only format is available."
+        elif "403" in lowered or "forbidden" in lowered:
+            message = "YouTube returned HTTP 403 after the retry limit."
+        else:
+            message = "Could not download or extract YouTube audio"
+            if detail:
+                message += f": {detail[-500:]}"
+            else:
+                message += "."
+        return RuntimeError(message)
+
+    def _prune_youtube_cache(self, keep: Path) -> None:
+        now = time.time()
+        files = []
+        self._cleanup_stale_downloads()
+        try:
+            for candidate in self._youtube_cache_directory.iterdir():
+                if not candidate.is_file() or not self._is_valid_audio_file(candidate):
+                    continue
+                stat = candidate.stat()
+                if candidate != keep and now - stat.st_mtime > self._CACHE_MAX_AGE:
+                    candidate.unlink(missing_ok=True)
+                    continue
+                files.append((candidate, stat.st_mtime, stat.st_size))
+            total = sum(size for _, _, size in files)
+            for candidate, _, size in sorted(files, key=lambda item: item[1]):
+                if total <= self._CACHE_MAX_BYTES or candidate == keep:
+                    continue
+                candidate.unlink(missing_ok=True)
+                total -= size
+        except OSError:
+            return
+
+    def _cleanup_stale_downloads(self) -> None:
+        cutoff = time.time() - 60 * 60
+        try:
+            for candidate in self._youtube_cache_directory.iterdir():
+                if (
+                    candidate.is_dir()
+                    and candidate.name.startswith(".")
+                    and candidate.stat().st_mtime < cutoff
+                ):
+                    shutil.rmtree(candidate, ignore_errors=True)
+        except OSError:
+            return
 
     def _start_afplay(self) -> None:
         if self._play_path is None:
@@ -367,13 +591,10 @@ class AfplayPlayer:
         if self._cache is not None:
             self._cache.cleanup()
             self._cache = None
-        if (
-            not self._preserve_youtube_cache
-            and self._youtube_cache_directory is not None
-        ):
-            self._youtube_cache_directory.cleanup()
-            self._youtube_cache_directory = None
-        self._youtube_cache.clear()
+
+
+class _DownloadCancelled(Exception):
+    """Internal signal used to stop work for stale YouTube queue entries."""
 
 
 class AudioView:
@@ -430,6 +651,16 @@ class AudioView:
         self.ticking_enabled = ticking_enabled
         self.fireworks_sound_enabled = fireworks_sound_enabled
         self._youtube_workers: set[threading.Thread] = set()
+        self._worker_lock = threading.RLock()
+        self._play_generation = 0
+        self._current_download_cancel: threading.Event | None = None
+        self._preload_cancel: threading.Event | None = None
+        self._preload_video_id: str | None = None
+        self._download_status: str | None = None
+        self._download_status_version = 0
+        self._reported_status_version = 0
+        self._download_warnings: list[str] = []
+        self._youtube_waiting = False
         self._music_started = False
 
     @property
@@ -439,6 +670,7 @@ class AudioView:
     def start_music(self) -> None:
         if self._music_started:
             return
+        self._cancel_preload()
         self._music_started = True
         self.queue.reset()
         self.track_index = -1
@@ -473,16 +705,22 @@ class AudioView:
             and not self._countdown_mode
         ):
             self._play_next_track()
+        else:
+            self._refresh_preload()
         return position
 
     def remove_track(self, position: int) -> str:
-        return self.queue.remove(position)
+        track = self.queue.remove(position)
+        self._refresh_preload()
+        return track
 
     def move_track(self, source: int, destination: int) -> None:
         self.queue.move(source, destination)
+        self._refresh_preload()
 
     def set_shuffle(self, enabled: bool) -> None:
         self.queue.set_shuffle(enabled)
+        self._refresh_preload()
 
     def set_music_enabled(self, enabled: bool) -> bool:
         """Enable or stop music while respecting an explicit mute setting."""
@@ -493,6 +731,7 @@ class AudioView:
         self.music_enabled = enabled
         if not enabled:
             self._stop_music()
+            self._cancel_preload()
             self.paused = False
         elif self._countdown_mode and self.countdown_track:
             self._play_music(self.countdown_track, loop=True)
@@ -542,6 +781,7 @@ class AudioView:
             current = self.queue.current
             self.queue = queue
             self.queue.current = current
+            self._refresh_preload()
 
     def skip_track(self) -> bool:
         """Skip current regular music; keep countdown music reserved."""
@@ -571,6 +811,10 @@ class AudioView:
 
     def check_playback(self) -> None:
         """Report asynchronous player failures without blocking the countdown."""
+        with self._worker_lock:
+            warnings, self._download_warnings = self._download_warnings, []
+        for message in warnings:
+            self.warning(message)
         if self.player is None or self.current_track is None:
             return
         result_reader = getattr(self.player, "playback_result", None)
@@ -600,7 +844,17 @@ class AudioView:
     def playback_status(self) -> str:
         if self.paused:
             return "paused"
+        if self._youtube_waiting:
+            return "waiting"
         return "playing" if self.current_track else "stopped"
+
+    def consume_download_status(self) -> str | None:
+        """Return a new worker status for delivery by the terminal controller."""
+        with self._worker_lock:
+            if self._reported_status_version == self._download_status_version:
+                return None
+            self._reported_status_version = self._download_status_version
+            return self._download_status
 
     @property
     def display_volume(self) -> int:
@@ -615,6 +869,7 @@ class AudioView:
         if not self.countdown_track or self._countdown_mode:
             return
         self._countdown_mode = True
+        self._cancel_preload()
         if not self.music_enabled:
             return
         if self.current_track is None:
@@ -663,6 +918,7 @@ class AudioView:
 
     def celebrate(self) -> None:
         self._stop_music()
+        self._cancel_preload()
         if self.chime and self.sound_enabled and self.fireworks_sound_enabled:
             self._play_effect(self.chime)
         elif (
@@ -677,7 +933,12 @@ class AudioView:
 
     def stop(self) -> None:
         self._stop_music()
+        self._cancel_preload()
         self._music_started = False
+        with self._worker_lock:
+            workers = tuple(self._youtube_workers)
+        for worker in workers:
+            worker.join(timeout=0.1)
         if self.effect_player is not None:
             self._call_player(self.effect_player, "stop")
 
@@ -691,32 +952,186 @@ class AudioView:
             self._stop_music()
         play_args = (path, self.volume, True) if loop else (path, self.volume)
         if isinstance(self.player, AfplayPlayer) and is_youtube_url(path):
-            thread = threading.Thread(
-                target=self._play_youtube_in_worker,
-                args=(path, play_args),
-                daemon=True,
-                name="countdown-youtube-download",
+            with self._worker_lock:
+                self._play_generation += 1
+                generation = self._play_generation
+                cancel_event = threading.Event()
+                self._current_download_cancel = cancel_event
+                self.current_track = path
+                self._youtube_waiting = True
+            position = max(1, self.track_index + 1)
+            total = max(position, len(self.queue.tracks))
+            self._set_download_status("Waiting for download...")
+            self._start_youtube_worker(
+                self._play_youtube_in_worker,
+                (path, play_args, generation, position, total, cancel_event),
+                "countdown-youtube-playback",
             )
-            self._youtube_workers.add(thread)
-            thread.start()
-            self.current_track = path
-            self._last_set_volume = self.volume
+            self._refresh_preload()
             return
         if self._call_player(self.player, "play", *play_args):
             self.current_track = path
             self._last_set_volume = self.volume
+        self._youtube_waiting = False
+        self._refresh_preload()
 
     def _play_youtube_in_worker(
-        self, path: str, play_args: tuple[object, ...]
+        self,
+        path: str,
+        play_args: tuple[object, ...],
+        generation: int,
+        position: int,
+        total: int,
+        cancel_event: threading.Event,
     ) -> None:
-        """Download and start YouTube playback without blocking countdown updates."""
-        thread = threading.current_thread()
+        """Prepare audio and start playback only if its queue generation is current."""
+        assert isinstance(self.player, AfplayPlayer)
         try:
-            if self._call_player(self.player, "play", *play_args):
-                self.current_track = path
+            prepared = self.player.prepare_youtube_audio(
+                path,
+                progress=lambda stage, percent: (
+                    self._report_track_progress(stage, percent, position, total)
+                    if not cancel_event.is_set()
+                    else None
+                ),
+                cancel_event=cancel_event,
+            )
+            with self._worker_lock:
+                if (
+                    generation != self._play_generation
+                    or cancel_event.is_set()
+                    or not self.music_enabled
+                ):
+                    return
+                self.player.play(prepared, *play_args[1:])
+                self._youtube_waiting = False
                 self._last_set_volume = self.volume
+                self._set_download_status("Download complete")
+        except _DownloadCancelled:
+            return
+        except (OSError, RuntimeError, ValueError) as exc:
+            with self._worker_lock:
+                if generation == self._play_generation:
+                    self.current_track = None
+                    self._youtube_waiting = False
+                    self._last_set_volume = None
+                    self._download_warnings.append(
+                        f"Audio playback unavailable: {exc}"
+                    )
+                    self._set_download_status("Download failed")
         finally:
-            self._youtube_workers.discard(thread)
+            with self._worker_lock:
+                if self._current_download_cancel is cancel_event:
+                    self._current_download_cancel = None
+
+    def _preload_youtube_in_worker(
+        self,
+        path: str,
+        position: int,
+        total: int,
+        cancel_event: threading.Event,
+    ) -> None:
+        assert isinstance(self.player, AfplayPlayer)
+        try:
+            self.player.prepare_youtube_audio(
+                path,
+                progress=lambda stage, percent: (
+                    self._report_track_progress(stage, percent, position, total)
+                    if not cancel_event.is_set()
+                    else None
+                ),
+                cancel_event=cancel_event,
+            )
+            with self._worker_lock:
+                if (
+                    not cancel_event.is_set()
+                    and self._preload_cancel is cancel_event
+                ):
+                    self._set_download_status("Download complete")
+        except _DownloadCancelled:
+            return
+        except (OSError, RuntimeError, ValueError) as exc:
+            with self._worker_lock:
+                if not cancel_event.is_set():
+                    self._download_warnings.append(
+                        f"Audio preload unavailable: {exc}"
+                    )
+                    self._set_download_status("Download failed")
+        finally:
+            with self._worker_lock:
+                if self._preload_cancel is cancel_event:
+                    self._preload_cancel = None
+                    self._preload_video_id = None
+
+    def _start_youtube_worker(
+        self, target: Callable[..., None], args: tuple[object, ...], name: str
+    ) -> None:
+        def run() -> None:
+            try:
+                target(*args)
+            finally:
+                with self._worker_lock:
+                    self._youtube_workers.discard(threading.current_thread())
+
+        worker = threading.Thread(target=run, daemon=True, name=name)
+        with self._worker_lock:
+            self._youtube_workers.add(worker)
+        worker.start()
+
+    def _report_track_progress(
+        self, stage: str, percent: int | None, position: int, total: int
+    ) -> None:
+        if stage == "Downloading":
+            message = (
+                f"Downloading track {position}/{total} — {percent}%"
+                if percent is not None
+                else f"Downloading track {position}/{total}"
+            )
+        else:
+            message = stage
+        self._set_download_status(message)
+
+    def _set_download_status(self, message: str) -> None:
+        with self._worker_lock:
+            self._download_status = message
+            self._download_status_version += 1
+
+    def _refresh_preload(self) -> None:
+        if (
+            not self.music_enabled
+            or self._countdown_mode
+            or not self.queue.upcoming
+            or not isinstance(self.player, AfplayPlayer)
+            or not is_youtube_url(self.queue.upcoming[0])
+        ):
+            self._cancel_preload()
+            return
+        path = self.queue.upcoming[0]
+        video_id = extract_youtube_video_id(path)
+        with self._worker_lock:
+            if self._preload_video_id == video_id:
+                return
+        self._cancel_preload()
+        position = max(1, self.track_index + 2)
+        total = max(position, len(self.queue.tracks))
+        cancel_event = threading.Event()
+        with self._worker_lock:
+            self._preload_video_id = video_id
+            self._preload_cancel = cancel_event
+        self._set_download_status("Waiting for download...")
+        self._start_youtube_worker(
+            self._preload_youtube_in_worker,
+            (path, position, total, cancel_event),
+            "countdown-youtube-preload",
+        )
+
+    def _cancel_preload(self) -> None:
+        with self._worker_lock:
+            cancel_event = self._preload_cancel
+            self._preload_cancel = None
+            self._preload_video_id = None
+        if cancel_event is not None:
+            cancel_event.set()
 
     def _play_effect(self, path: str) -> None:
         player = self.effect_player or self.player
@@ -726,10 +1141,21 @@ class AudioView:
         self._call_player(player, "play", path, self.volume)
 
     def _stop_music(self) -> None:
-        if self.player is not None and self.current_track is not None:
-            self._call_player(self.player, "stop")
-        self.current_track = None
-        self._last_set_volume = None
+        with self._worker_lock:
+            self._play_generation += 1
+            cancel_event = self._current_download_cancel
+            self._current_download_cancel = None
+            should_stop = self.current_track is not None
+            was_waiting = self._youtube_waiting
+            self.current_track = None
+            self._youtube_waiting = False
+            self._last_set_volume = None
+            if cancel_event is not None:
+                cancel_event.set()
+            if should_stop and self.player is not None:
+                self._call_player(self.player, "stop")
+        if was_waiting:
+            self._set_download_status("Download cancelled")
 
     def _call_player(
         self, player: AudioPlayer, method_name: str, *args: object
