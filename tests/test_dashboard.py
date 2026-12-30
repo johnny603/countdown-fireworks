@@ -116,6 +116,36 @@ class ConfigurationDashboardTests(unittest.TestCase):
         self.assertEqual(settings.queue.tracks, (self.tracks[2],))
 
     @patch("dashboard_controller.curses.wrapper")
+    def test_runtime_dashboard_escape_returns_settings_to_countdown(self, wrapper):
+        settings = LaunchConfiguration()
+        view = ScriptedDashboardView(keys=[27])
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+
+        result = DashboardController(
+            settings=settings,
+            view=view,
+            return_on_escape=True,
+        ).run()
+
+        self.assertIs(result, settings)
+        self.assertEqual(view.drawn, 1)
+
+    def test_dashboard_keeps_return_hint_visible_in_short_terminal(self):
+        screen = Mock()
+        screen.getmaxyx.return_value = (6, 25)
+        view = DashboardView()
+        view.return_to_countdown = True
+
+        view.draw(screen, LaunchConfiguration(), 0, "Settings")
+
+        self.assertTrue(
+            any(
+                call.args[2] == "Esc: Return to Countdown"
+                for call in screen.addnstr.call_args_list
+            )
+        )
+
+    @patch("dashboard_controller.curses.wrapper")
     def test_dashboard_test_audio_uses_injected_callback_and_reports_failure(
         self, wrapper
     ):

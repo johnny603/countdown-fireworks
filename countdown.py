@@ -1,11 +1,13 @@
 """Countdown engine integration."""
 
+from contextlib import contextmanager
 import math
 import re
+import signal
 import subprocess
 import time
 from collections.abc import Callable
-from typing import Protocol
+from typing import Iterator, Protocol
 
 
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -51,6 +53,7 @@ class TermdownRunner:
 
     def __init__(self, executable: str = "termdown") -> None:
         self.executable = executable
+        self._process: subprocess.Popen[bytes] | None = None
 
     def run(self, timespec: str, title: str) -> bool:
         """Launch termdown without a shell and distinguish completion."""
@@ -96,6 +99,7 @@ class TermdownRunner:
                 "termdown was not found. Install it with: "
                 "python -m pip install termdown"
             ) from exc
+        self._process = process
 
         total_seconds = parse_timespec_seconds(timespec)
         started = time.monotonic()
@@ -115,6 +119,7 @@ class TermdownRunner:
                     return False
                 time.sleep(0.25)
         finally:
+            self._process = None
             if process.poll() is None:
                 try:
                     process.terminate()
@@ -125,6 +130,33 @@ class TermdownRunner:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+
+    @contextmanager
+    def suspend_display(self) -> Iterator[None]:
+        """Stop countdown screen writes while a curses dashboard owns the TTY."""
+        process = self._process
+        stop_signal = getattr(signal, "SIGSTOP", None)
+        continue_signal = getattr(signal, "SIGCONT", None)
+        suspended = False
+        if (
+            process is not None
+            and process.poll() is None
+            and stop_signal is not None
+            and continue_signal is not None
+        ):
+            try:
+                process.send_signal(stop_signal)
+                suspended = True
+            except (OSError, ProcessLookupError):
+                suspended = False
+        try:
+            yield
+        finally:
+            if suspended and process is not None and process.poll() is None:
+                try:
+                    process.send_signal(continue_signal)
+                except (OSError, ProcessLookupError):
+                    pass
 
     @staticmethod
     def _completed(return_code: int) -> bool:

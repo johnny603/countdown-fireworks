@@ -111,7 +111,11 @@ and retry status without writing from the worker threads. Terminal bells are
 only emitted to interactive terminals.
 
 When a countdown is running in an interactive terminal, queue controls accept
-line commands without pausing countdown updates:
+line commands without pausing countdown updates. The countdown title and queue
+status show `Press S to open Settings | Q to Quit`; press `S` without Enter to
+open the existing settings dashboard. Press `Esc` there to return to the active
+countdown without resetting its target or queue. The countdown screen pauses
+writing while the dashboard is open, and elapsed time continues.
 
 | Command | Shortcut | Action |
 | --- | --- | --- |

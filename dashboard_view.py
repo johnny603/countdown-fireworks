@@ -9,6 +9,12 @@ from app_config import LaunchConfiguration
 class DashboardView:
     """Render the configuration dashboard and collect focused text inputs."""
 
+    def __init__(self) -> None:
+        self.return_to_countdown = False
+
+    def set_return_to_countdown(self, enabled: bool) -> None:
+        self.return_to_countdown = enabled
+
     def draw(
         self,
         screen: Any,
@@ -58,12 +64,19 @@ class DashboardView:
                 "A Add track/YouTube URL | D Delete selected | E Edit event",
                 "T Test audio | V Volume | C Countdown music | G Celebration music",
                 "Enter Preview & start | Q Quit",
-                "YouTube audio is downloaded to a temporary cache for playback.",
                 status,
             ]
         )
-        for row, text in enumerate(rows[:height]):
+        available_rows = max(0, height - 1)
+        for row, text in enumerate(rows[:available_rows]):
             self._safe_addstr(screen, row, 0, text, max(0, width - 1))
+        if self.return_to_countdown:
+            footer = self._countdown_return_hint(width)
+        else:
+            footer = "Enter Preview | Esc Cancel | Q Quit"
+        self._safe_addstr(
+            screen, max(0, height - 1), 0, footer, max(0, width - 1)
+        )
         screen.refresh()
 
     @staticmethod
@@ -141,3 +154,15 @@ class DashboardView:
             curses.curs_set(visible)
         except curses.error:
             pass
+
+    @staticmethod
+    def _countdown_return_hint(width: int) -> str:
+        hint = "Press Esc to return to Countdown | Q to return"
+        if width - 1 >= len(hint):
+            return hint
+        hint = "Press Esc to return to Countdown"
+        if width - 1 >= len(hint):
+            return hint
+        if width - 1 >= len("Esc: Return to Countdown"):
+            return "Esc: Return to Countdown"
+        return "Esc: Countdown"

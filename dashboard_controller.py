@@ -17,10 +17,15 @@ class DashboardController:
         settings: LaunchConfiguration | None = None,
         view: DashboardView | None = None,
         test_audio: Callable[[int], None] | None = None,
+        return_on_escape: bool = False,
     ) -> None:
         self.settings = settings or LaunchConfiguration()
         self.view = view or DashboardView()
         self.test_audio = test_audio
+        self.return_on_escape = return_on_escape
+        set_return_hint = getattr(self.view, "set_return_to_countdown", None)
+        if callable(set_return_hint):
+            set_return_hint(return_on_escape)
         self._selected = 0
 
     def run(self) -> LaunchConfiguration | None:
@@ -113,8 +118,10 @@ class DashboardController:
                     return settings
                 status = "Back to configuration."
             elif key in (ord("q"), ord("Q")):
-                return None
+                return self.settings if self.return_on_escape else None
             elif key == 27:
+                if self.return_on_escape:
+                    return self.settings
                 self._restore(snapshot)
                 status = "Settings changes canceled."
             elif key in (ord("x"), ord("X")):

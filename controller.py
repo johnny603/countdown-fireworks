@@ -1,6 +1,8 @@
 """Application orchestration."""
 
+from contextlib import nullcontext
 from datetime import datetime
+import shutil
 import shlex
 from typing import Callable
 
@@ -60,6 +62,8 @@ class ApplicationController:
         audio_active = self.audio_view is not None and self.audio_view.active
         completed = False
         try:
+            if self.queue_view is not None:
+                self.queue_view.begin_input()
             if audio_active:
                 self._last_music_hour = 0
                 self.audio_view.start_music()
@@ -76,7 +80,14 @@ class ApplicationController:
                 if callable(run_with_updates):
                     completed = run_with_updates(
                         timespec,
-                        event_name,
+                        (
+                            self.queue_view.countdown_title(
+                                event_name,
+                                shutil.get_terminal_size((80, 24)).columns,
+                            )
+                            if self.queue_view is not None
+                            else event_name
+                        ),
                         self._audio_update,
                     )
                 else:
@@ -96,13 +107,17 @@ class ApplicationController:
                 )
             return True
         finally:
-            preserve_final_audio = completed and not self.fireworks_enabled
-            if (
-                self.audio_view is not None
-                and self.audio_view.active
-                and not preserve_final_audio
-            ):
-                self.audio_view.stop()
+            try:
+                if self.queue_view is not None:
+                    self.queue_view.end_input()
+            finally:
+                preserve_final_audio = completed and not self.fireworks_enabled
+                if (
+                    self.audio_view is not None
+                    and self.audio_view.active
+                    and not preserve_final_audio
+                ):
+                    self.audio_view.stop()
 
     def _audio_update(
         self, elapsed: float, remaining: int | None
@@ -166,7 +181,25 @@ class ApplicationController:
                 if self.settings_callback is None:
                     self.queue_view.message("Runtime settings are unavailable.")
                 else:
-                    result = self.settings_callback(self.settings) if self.settings is not None else self.settings_callback()
+                    suspend_display = getattr(
+                        self.countdown_runner, "suspend_display", None
+                    )
+                    display_context = (
+                        suspend_display()
+                        if callable(suspend_display)
+                        else nullcontext()
+                    )
+                    if not all(
+                        hasattr(display_context, method)
+                        for method in ("__enter__", "__exit__")
+                    ):
+                        display_context = nullcontext()
+                    with display_context:
+                        result = (
+                            self.settings_callback(self.settings)
+                            if self.settings is not None
+                            else self.settings_callback()
+                        )
                     if isinstance(result, LaunchConfiguration):
                         if self.audio_view is not None:
                             self.audio_view.apply_settings(result)
@@ -176,6 +209,7 @@ class ApplicationController:
                         self.queue_view.message("Settings canceled.")
                     else:
                         self.queue_view.message("Back to countdown.")
+                return True
             if action == "help":
                 self.queue_view.message(self.queue_view.INSTRUCTIONS)
             elif action == "list":

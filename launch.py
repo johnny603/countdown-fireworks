@@ -192,6 +192,7 @@ def _run_configuration(
             lambda current: DashboardController(
                 settings=current,
                 test_audio=_test_audio,
+                return_on_escape=True,
             ).run()
             if queue_interface
             else None

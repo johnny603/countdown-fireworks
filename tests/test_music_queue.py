@@ -1,5 +1,6 @@
 import io
 import random
+import signal
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,8 @@ from unittest.mock import Mock, patch
 
 from audio_view import AudioView, MPVAudioPlayer
 from controller import ApplicationController
+from countdown import TermdownRunner
+from queue_view import termios as terminal_termios
 from music_queue import (
     TrackQueue,
     extract_youtube_video_id,
@@ -203,6 +206,114 @@ class MusicQueueTests(unittest.TestCase):
             input_stream.seek(0)
             interface = QueueTerminalView(input_stream, io.StringIO())
             self.assertEqual(interface.poll(), "l")
+
+    def test_running_queue_view_advertises_shortcuts_and_fits_narrow_titles(self):
+        output = io.StringIO()
+        interface = QueueTerminalView(io.StringIO(), output)
+        interface.show(TrackQueue(), "stopped", 70)
+        self.assertIn(
+            "Type S and press Enter for Settings | Q to Quit", output.getvalue()
+        )
+        self.assertEqual(
+            interface.countdown_title("A long event name", 80),
+            "A long event name | Press S to open Settings | Q to Quit",
+        )
+        self.assertEqual(
+            interface.countdown_title("Event", 24),
+            "S: Settings | Q: Quit",
+        )
+
+    @unittest.skipIf(terminal_termios is None, "single-key input requires POSIX")
+    def test_cbreak_shortcut_dispatches_settings_without_enter(self):
+        class TTYInput(io.StringIO):
+            def isatty(self):
+                return True
+
+            def fileno(self):
+                return 17
+
+        input_stream = TTYInput()
+        output = io.StringIO()
+        interface = QueueTerminalView(input_stream, output)
+        attributes = [
+            0,
+            0,
+            0,
+            terminal_termios.ICANON | terminal_termios.ECHO,
+            0,
+            0,
+            [0] * 32,
+        ]
+        with patch("queue_view.termios.tcgetattr", return_value=attributes), patch(
+            "queue_view.termios.tcsetattr"
+        ), patch("queue_view.select.select", return_value=([17], [], [])), patch(
+            "queue_view.os.read", return_value=b"S"
+        ):
+            interface.begin_input()
+            interface.show(TrackQueue(), "playing", 70)
+            self.assertEqual(interface.poll(), "settings")
+            interface.end_input()
+        self.assertIn("Press S to open Settings | Q to Quit", output.getvalue())
+
+    def test_countdown_screen_is_suspended_only_while_settings_are_open(self):
+        process = Mock()
+        process.poll.return_value = None
+        runner = TermdownRunner()
+        runner._process = process
+        queue_view = Mock()
+        audio = Mock()
+        audio.active = False
+        settings_callback = Mock(return_value=None)
+        controller = ApplicationController(
+            runner,
+            Mock(),
+            audio_view=audio,
+            queue_view=queue_view,
+            settings_callback=settings_callback,
+        )
+
+        self.assertTrue(controller._handle_queue_command("settings"))
+
+        self.assertEqual(
+            [call.args[0] for call in process.send_signal.call_args_list],
+            [signal.SIGSTOP, signal.SIGCONT],
+        )
+        settings_callback.assert_called_once_with()
+
+    def test_settings_return_does_not_restart_the_countdown_update_loop(self):
+        runner = Mock()
+        updates = []
+        runner.run_with_updates.side_effect = (
+            lambda _duration, _title, callback: (
+                updates.append((4, 6)),
+                callback(4, 6),
+                updates.append((5, 5)),
+                callback(5, 5),
+                False,
+            )[-1]
+        )
+        audio = Mock()
+        audio.active = False
+        audio.queue = TrackQueue()
+        audio.playback_status = "stopped"
+        audio.display_volume = 70
+        audio.consume_download_status.return_value = None
+        queue_view = QueueTerminalView(io.StringIO(), io.StringIO())
+        queue_view.poll = Mock(side_effect=["settings", None])
+        settings_callback = Mock(return_value=None)
+        controller = ApplicationController(
+            runner,
+            Mock(),
+            audio_view=audio,
+            queue_view=queue_view,
+            settings_callback=settings_callback,
+        )
+
+        self.assertFalse(controller.run(duration="10s"))
+
+        runner.run_with_updates.assert_called_once()
+        settings_callback.assert_called_once_with()
+        self.assertEqual(updates, [(4, 6), (5, 5)])
 
     def test_countdown_completion_starts_reserved_celebration_track(self):
         player = Mock()
