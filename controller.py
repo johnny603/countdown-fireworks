@@ -10,6 +10,7 @@ from event import Event
 from firework_engine import FireworkEngine
 from queue_view import QueueTerminalView
 from terminal_view import TerminalView
+from app_config import LaunchConfiguration
 
 
 class ApplicationController:
@@ -24,6 +25,8 @@ class ApplicationController:
         audio_view: AudioView | None = None,
         queue_view: QueueTerminalView | None = None,
         fireworks_enabled: bool = True,
+        settings_callback: Callable[[LaunchConfiguration], LaunchConfiguration | bool | None] | None = None,
+        settings: LaunchConfiguration | None = None,
     ) -> None:
         self.countdown_runner = countdown_runner
         self.view = view
@@ -32,6 +35,8 @@ class ApplicationController:
         self.audio_view = audio_view
         self.queue_view = queue_view
         self.fireworks_enabled = fireworks_enabled
+        self.settings_callback = settings_callback
+        self.settings = settings
         self._last_music_hour = 0
 
     def run(
@@ -147,12 +152,27 @@ class ApplicationController:
                 "?": "help",
                 "h": "help",
                 "q": "quit",
+                "x": "settings",
             }
             action = aliases.get(action.lower(), action.lower())
             audio = self.audio_view
             if action == "quit":
                 self.queue_view.message("Countdown canceled.")
                 return False
+            if action in {"settings", "configure", "back"}:
+                if self.settings_callback is None:
+                    self.queue_view.message("Runtime settings are unavailable.")
+                else:
+                    result = self.settings_callback(self.settings) if self.settings is not None else self.settings_callback()
+                    if isinstance(result, LaunchConfiguration):
+                        if self.audio_view is not None:
+                            self.audio_view.apply_settings(result)
+                        self.settings = result
+                        self.queue_view.message("Settings applied; countdown unchanged.")
+                    elif result is False:
+                        self.queue_view.message("Settings canceled.")
+                    else:
+                        self.queue_view.message("Back to countdown.")
             if action == "help":
                 self.queue_view.message(self.queue_view.INSTRUCTIONS)
             elif action == "list":

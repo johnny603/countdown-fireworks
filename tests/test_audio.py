@@ -114,6 +114,7 @@ class AudioViewTests(unittest.TestCase):
             effect_player=effects,
             chime="chime.wav",
             celebration_track="celebration.ogg",
+            sound_enabled=True,
         )
         view.start_music()
         view.celebrate()
@@ -161,6 +162,32 @@ class AudioViewTests(unittest.TestCase):
         view.start_music()
         self.assertEqual(len(self.warnings), 1)
         self.assertIn("device unavailable", self.warnings[0])
+
+    def test_runtime_settings_apply_independently_and_preserve_queue_position(self):
+        view = self.make_view(tracks=("one.ogg", "two.ogg"))
+        view.start_music()
+        view.next_hourly_track()
+        position = view.queue.upcoming
+        settings = type(
+            "RuntimeSettings",
+            (),
+            {
+                "music_enabled": False,
+                "sound_enabled": False,
+                "countdown_sound_enabled": False,
+                "fireworks_sound_enabled": False,
+                "volume": 25,
+                "music_allowed": True,
+                "queue": view.queue,
+            },
+        )()
+        view.apply_settings(settings)
+        self.assertFalse(view.music_enabled)
+        self.assertFalse(view.sound_enabled)
+        self.assertFalse(view.ticking_enabled)
+        self.assertFalse(view.fireworks_sound_enabled)
+        self.assertEqual(view.volume, 25)
+        self.assertEqual(view.queue.upcoming, position)
 
 
 class CountdownAudioCoordinationTests(unittest.TestCase):

@@ -7,7 +7,13 @@ from unittest.mock import Mock, patch
 
 from audio_view import AudioView, MPVAudioPlayer
 from controller import ApplicationController
-from music_queue import TrackQueue, is_youtube_url, validate_track_source
+from music_queue import (
+    TrackQueue,
+    extract_youtube_video_id,
+    is_youtube_url,
+    normalize_youtube_url,
+    validate_track_source,
+)
 from queue_view import QueueTerminalView
 
 
@@ -73,6 +79,48 @@ class MusicQueueTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "existing audio file"):
             validate_track_source("missing-file.ogg")
+
+    def test_supported_youtube_formats_are_normalized_and_playlist_refs_allowed(self):
+        urls = (
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://youtube.com/live/dQw4w9WgXcQ",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+        )
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertEqual(extract_youtube_video_id(url), "dQw4w9WgXcQ")
+                self.assertEqual(
+                    normalize_youtube_url(url),
+                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                )
+        self.assertTrue(
+            is_youtube_url(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&t=42"
+            )
+        )
+
+    def test_invalid_and_playlist_only_urls_are_rejected(self):
+        invalid = (
+            "http://youtu.be/dQw4w9WgXcQ",
+            "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com.evil.test/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/playlist?list=PL123",
+            "https://youtu.be/",
+            "https://youtu.be/x",
+        )
+        for url in invalid:
+            with self.subTest(url=url):
+                self.assertFalse(is_youtube_url(url))
+
+    def test_duplicate_formats_using_the_same_video_id_are_not_added_twice(self):
+        queue = TrackQueue()
+        first = "https://youtu.be/dQw4w9WgXcQ"
+        duplicate = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123"
+        queue.add(first)
+        with self.assertRaisesRegex(ValueError, "already"):
+            queue.add(duplicate)
 
     def test_mpv_receives_youtube_url_directly_for_streaming(self):
         url = "https://youtu.be/stream-only"
@@ -211,6 +259,23 @@ class MusicQueueTests(unittest.TestCase):
             [call.args[0] for call in player.play.call_args_list],
             [self.paths[0], "https://youtu.be/party"],
         )
+
+    def test_live_settings_command_applies_without_restarting_countdown(self):
+        player = Mock()
+        audio = AudioView(player=player, tracks=self.paths[:1], music_enabled=True)
+        runner = Mock()
+        runner.run.return_value = True
+        settings_callback = Mock(return_value=None)
+        controller = ApplicationController(
+            runner,
+            Mock(),
+            audio_view=audio,
+            queue_view=QueueTerminalView(io.StringIO(), io.StringIO()),
+            settings_callback=settings_callback,
+        )
+        self.assertTrue(controller._handle_queue_command("settings"))
+        settings_callback.assert_called_once_with()
+        runner.run.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -187,6 +187,15 @@ def _run_configuration(
         audio_view=audio,
         queue_view=QueueTerminalView() if queue_interface else None,
         fireworks_enabled=settings.fireworks_enabled,
+        settings=settings,
+        settings_callback=(
+            lambda current: DashboardController(
+                settings=current,
+                test_audio=_test_audio,
+            ).run()
+            if queue_interface
+            else None
+        ),
     )
     completed = controller.run(
         event=event,

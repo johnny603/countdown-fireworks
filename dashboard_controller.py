@@ -6,6 +6,7 @@ from typing import Any
 
 from app_config import LaunchConfiguration
 from dashboard_view import DashboardView
+from music_queue import TrackQueue
 
 
 class DashboardController:
@@ -34,6 +35,7 @@ class DashboardController:
     def _interact(self, screen: Any) -> LaunchConfiguration | None:
         screen.keypad(True)
         self._set_cursor(0)
+        snapshot = self._snapshot()
         status = "Configure options, then press Enter to preview."
         while True:
             self._clamp_selection()
@@ -67,6 +69,22 @@ class DashboardController:
                     f"Sound effects "
                     f"{'ON' if self.settings.sound_enabled else 'OFF'}."
                 )
+            elif key in (ord("k"), ord("K")):
+                self.settings.countdown_sound_enabled = (
+                    not self.settings.countdown_sound_enabled
+                )
+                status = (
+                    "Countdown ticking "
+                    f"{'ON' if self.settings.countdown_sound_enabled else 'OFF'}."
+                )
+            elif key in (ord("w"), ord("W")):
+                self.settings.fireworks_sound_enabled = (
+                    not self.settings.fireworks_sound_enabled
+                )
+                status = (
+                    "Fireworks sound "
+                    f"{'ON' if self.settings.fireworks_sound_enabled else 'OFF'}."
+                )
             elif key in (ord("f"), ord("F")):
                 self.settings.fireworks_enabled = (
                     not self.settings.fireworks_enabled
@@ -97,7 +115,11 @@ class DashboardController:
             elif key in (ord("q"), ord("Q")):
                 return None
             elif key == 27:
-                status = "Already at the dashboard."
+                self._restore(snapshot)
+                status = "Settings changes canceled."
+            elif key in (ord("x"), ord("X")):
+                self._restore(snapshot)
+                status = "Settings changes canceled."
 
     def _add_track(self, screen: Any) -> str:
         value = self.view.prompt(screen, "Track path or HTTPS YouTube URL")
@@ -233,6 +255,54 @@ class DashboardController:
         self._selected = min(
             self._selected, max(0, len(self.settings.queue.upcoming) - 1)
         )
+
+    def _snapshot(self) -> dict[str, Any]:
+        fields = (
+            "event_name",
+            "duration",
+            "at",
+            "timezone",
+            "sound_enabled",
+            "countdown_sound_enabled",
+            "fireworks_sound_enabled",
+            "music_enabled",
+            "shuffle_enabled",
+            "fireworks_enabled",
+            "volume",
+            "countdown_track",
+            "celebration_track",
+            "music_allowed",
+        )
+        snapshot: dict[str, Any] = {field: getattr(self.settings, field) for field in fields}
+        snapshot["queue_tracks"] = self.settings.queue.tracks
+        snapshot["queue_shuffle"] = self.settings.queue.shuffle
+        snapshot["queue_upcoming"] = self.settings.queue.upcoming
+        return snapshot
+
+    def _restore(self, snapshot: dict[str, Any]) -> None:
+        fields = (
+            "event_name",
+            "duration",
+            "at",
+            "timezone",
+            "sound_enabled",
+            "countdown_sound_enabled",
+            "fireworks_sound_enabled",
+            "music_enabled",
+            "shuffle_enabled",
+            "fireworks_enabled",
+            "volume",
+            "countdown_track",
+            "celebration_track",
+            "music_allowed",
+        )
+        for field in fields:
+            setattr(self.settings, field, snapshot[field])
+        self.settings.queue = TrackQueue(
+            snapshot["queue_tracks"],
+            shuffle=snapshot["queue_shuffle"],
+        )
+        self._selected = 0
 
     @staticmethod
     def _set_cursor(visible: int) -> None:

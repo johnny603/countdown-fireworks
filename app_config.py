@@ -18,6 +18,8 @@ class LaunchConfiguration:
     at: str | None = None
     timezone: str = "UTC"
     sound_enabled: bool = False
+    countdown_sound_enabled: bool = True
+    fireworks_sound_enabled: bool = True
     music_enabled: bool = False
     shuffle_enabled: bool = False
     fireworks_enabled: bool = True

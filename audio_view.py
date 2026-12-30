@@ -8,11 +8,16 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Sequence
 from typing import Protocol, TextIO
 
-from music_queue import TrackQueue, is_youtube_url
+from music_queue import (
+    TrackQueue,
+    extract_youtube_video_id,
+    is_youtube_url,
+)
 
 
 class AudioPlayer(Protocol):
@@ -145,6 +150,9 @@ class AfplayPlayer:
             raise RuntimeError("The macOS afplay executable was not found.")
         self._process: subprocess.Popen[bytes] | None = None
         self._cache: tempfile.TemporaryDirectory[str] | None = None
+        self._youtube_cache_directory: tempfile.TemporaryDirectory[str] | None = None
+        self._youtube_cache: dict[str, str] = {}
+        self._preserve_youtube_cache = False
         self._play_path: str | None = None
         self._loop = False
         self._volume = 70
@@ -157,7 +165,11 @@ class AfplayPlayer:
         if "://" in path and not is_youtube_url(path):
             raise ValueError("Only HTTPS YouTube URLs are supported.")
 
-        self.stop()
+        self._preserve_youtube_cache = True
+        try:
+            self.stop()
+        finally:
+            self._preserve_youtube_cache = False
         self._volume = volume
         self._loop = loop
         try:
@@ -255,8 +267,21 @@ class AfplayPlayer:
             )
 
     def _download_youtube_audio(self, url: str) -> str:
-        cache = tempfile.TemporaryDirectory(prefix="countdown-audio-")
-        output_template = os.path.join(cache.name, "audio.%(ext)s")
+        try:
+            video_id = extract_youtube_video_id(url)
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid YouTube URL: {exc}") from exc
+
+        if self._youtube_cache_directory is None:
+            self._youtube_cache_directory = tempfile.TemporaryDirectory(
+                prefix="countdown-youtube-cache-"
+            )
+        cache_directory = self._youtube_cache_directory.name
+        cached = self._youtube_cache.get(video_id)
+        if cached and os.path.isfile(cached) and os.path.getsize(cached) > 0:
+            return cached
+
+        output_template = os.path.join(cache_directory, f"{video_id}.%(ext)s")
         try:
             result = subprocess.run(
                 [
@@ -285,28 +310,42 @@ class AfplayPlayer:
                         "YouTube playback requires yt-dlp; install it with "
                         "'python -m pip install yt-dlp'."
                     )
+                lowered = detail.lower()
+                if "403" in lowered or "forbidden" in lowered:
+                    raise RuntimeError(
+                        "YouTube returned HTTP 403 while extracting audio."
+                    )
+                if any(word in lowered for word in ("private", "login")):
+                    raise RuntimeError("This YouTube video is private or restricted.")
+                if any(word in lowered for word in ("deleted", "not available", "unavailable")):
+                    raise RuntimeError("This YouTube video is unavailable or deleted.")
+                if "requested format is not available" in lowered:
+                    raise RuntimeError("No compatible audio-only format is available.")
+                if "network" in lowered or "timed out" in lowered or "connection" in lowered:
+                    raise RuntimeError(f"YouTube network failure: {detail[-500:]}")
                 raise RuntimeError(
-                    "Could not download YouTube audio"
+                    "Could not download or extract YouTube audio"
                     + (f": {detail[-500:]}" if detail else ".")
                 )
             downloaded = [
-                os.path.join(cache.name, name)
-                for name in os.listdir(cache.name)
-                if os.path.isfile(os.path.join(cache.name, name))
+                os.path.join(cache_directory, name)
+                for name in os.listdir(cache_directory)
+                if name.startswith(video_id + ".")
+                and os.path.isfile(os.path.join(cache_directory, name))
+                and os.path.getsize(os.path.join(cache_directory, name)) > 0
             ]
             if not downloaded:
                 raise RuntimeError(
                     "yt-dlp did not produce an afplay-compatible audio file."
                 )
-            self._cache = cache
-            return downloaded[0]
+            selected = downloaded[0]
+            self._youtube_cache[video_id] = selected
+            return selected
         except subprocess.TimeoutExpired as exc:
-            cache.cleanup()
             raise RuntimeError(
                 "Timed out while downloading YouTube audio."
             ) from exc
         except (OSError, RuntimeError, subprocess.SubprocessError):
-            cache.cleanup()
             raise
 
     def _start_afplay(self) -> None:
@@ -328,6 +367,13 @@ class AfplayPlayer:
         if self._cache is not None:
             self._cache.cleanup()
             self._cache = None
+        if (
+            not self._preserve_youtube_cache
+            and self._youtube_cache_directory is not None
+        ):
+            self._youtube_cache_directory.cleanup()
+            self._youtube_cache_directory = None
+        self._youtube_cache.clear()
 
 
 class AudioView:
@@ -351,6 +397,8 @@ class AudioView:
         warning: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
         fade_seconds: float = 30.0,
+        ticking_enabled: bool = True,
+        fireworks_sound_enabled: bool = True,
     ) -> None:
         if not 0 <= volume <= 100:
             raise ValueError("volume must be between 0 and 100.")
@@ -379,12 +427,19 @@ class AudioView:
         self._countdown_mode = False
         self._last_beep: int | None = None
         self._warned_missing_player = False
+        self.ticking_enabled = ticking_enabled
+        self.fireworks_sound_enabled = fireworks_sound_enabled
+        self._youtube_workers: set[threading.Thread] = set()
+        self._music_started = False
 
     @property
     def active(self) -> bool:
         return self.music_enabled or self.sound_enabled or self.chime is not None
 
     def start_music(self) -> None:
+        if self._music_started:
+            return
+        self._music_started = True
         self.queue.reset()
         self.track_index = -1
         self.paused = False
@@ -444,6 +499,49 @@ class AudioView:
         elif self.queue.upcoming:
             self._play_next_track()
         return True
+
+    def set_sound_enabled(self, enabled: bool) -> None:
+        """Apply the master sound-effects toggle independently of music."""
+        self.sound_enabled = enabled
+
+    def set_ticking_enabled(self, enabled: bool) -> None:
+        self.ticking_enabled = enabled
+
+    def set_fireworks_sound_enabled(self, enabled: bool) -> None:
+        self.fireworks_sound_enabled = enabled
+
+    def set_volume(self, volume: int) -> None:
+        if not 0 <= volume <= 100:
+            raise ValueError("volume must be between 0 and 100.")
+        self.volume = volume
+        if (
+            self.current_track is not None
+            and getattr(self.player, "supports_live_volume", False)
+        ):
+            self._call_player(self.player, "set_volume", volume)
+            self._last_set_volume = volume
+
+    def apply_settings(self, settings: object) -> None:
+        """Apply runtime configuration without replacing the countdown or queue."""
+        music_allowed = getattr(settings, "music_allowed", True)
+        self.music_allowed = music_allowed
+        music_enabled = bool(getattr(settings, "music_enabled", False))
+        if not music_allowed:
+            music_enabled = False
+        self.set_music_enabled(music_enabled)
+        self.set_volume(int(getattr(settings, "volume", self.volume)))
+        self.set_sound_enabled(bool(getattr(settings, "sound_enabled", False)))
+        self.set_ticking_enabled(
+            bool(getattr(settings, "countdown_sound_enabled", True))
+        )
+        self.set_fireworks_sound_enabled(
+            bool(getattr(settings, "fireworks_sound_enabled", True))
+        )
+        queue = getattr(settings, "queue", None)
+        if queue is not None and queue is not self.queue:
+            current = self.queue.current
+            self.queue = queue
+            self.queue.current = current
 
     def skip_track(self) -> bool:
         """Skip current regular music; keep countdown music reserved."""
@@ -551,6 +649,7 @@ class AudioView:
     def final_countdown(self, remaining_seconds: int | None) -> None:
         if (
             not self.sound_enabled
+            or not self.ticking_enabled
             or remaining_seconds is None
             or not 1 <= remaining_seconds <= 10
             or remaining_seconds == self._last_beep
@@ -564,9 +663,13 @@ class AudioView:
 
     def celebrate(self) -> None:
         self._stop_music()
-        if self.chime:
+        if self.chime and self.sound_enabled and self.fireworks_sound_enabled:
             self._play_effect(self.chime)
-        elif self.sound_enabled and self.output.isatty():
+        elif (
+            self.sound_enabled
+            and self.fireworks_sound_enabled
+            and self.output.isatty()
+        ):
             self.output.write("\a\a\a")
             self.output.flush()
         if self.music_enabled and self.celebration_track:
@@ -574,6 +677,7 @@ class AudioView:
 
     def stop(self) -> None:
         self._stop_music()
+        self._music_started = False
         if self.effect_player is not None:
             self._call_player(self.effect_player, "stop")
 
@@ -586,9 +690,33 @@ class AudioView:
         if stop_current:
             self._stop_music()
         play_args = (path, self.volume, True) if loop else (path, self.volume)
+        if isinstance(self.player, AfplayPlayer) and is_youtube_url(path):
+            thread = threading.Thread(
+                target=self._play_youtube_in_worker,
+                args=(path, play_args),
+                daemon=True,
+                name="countdown-youtube-download",
+            )
+            self._youtube_workers.add(thread)
+            thread.start()
+            self.current_track = path
+            self._last_set_volume = self.volume
+            return
         if self._call_player(self.player, "play", *play_args):
             self.current_track = path
             self._last_set_volume = self.volume
+
+    def _play_youtube_in_worker(
+        self, path: str, play_args: tuple[object, ...]
+    ) -> None:
+        """Download and start YouTube playback without blocking countdown updates."""
+        thread = threading.current_thread()
+        try:
+            if self._call_player(self.player, "play", *play_args):
+                self.current_track = path
+                self._last_set_volume = self.volume
+        finally:
+            self._youtube_workers.discard(thread)
 
     def _play_effect(self, path: str) -> None:
         player = self.effect_player or self.player

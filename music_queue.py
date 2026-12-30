@@ -2,6 +2,7 @@
 
 import os
 import random
+import re
 from urllib.parse import urlparse
 
 
@@ -14,26 +15,95 @@ _YOUTUBE_HOSTS = {
     "www.youtu.be",
 }
 
+_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+
+
+def extract_youtube_video_id(value: str) -> str:
+    """Extract a video ID from one of the supported YouTube URL formats."""
+    try:
+        parsed = urlparse(value)
+    except ValueError as exc:
+        raise ValueError("Malformed YouTube URL.") from exc
+    if parsed.scheme not in {"https", "http"}:
+        raise ValueError("YouTube URLs must use HTTP or HTTPS.")
+    if parsed.scheme != "https":
+        raise ValueError("YouTube URLs must use HTTPS.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("YouTube URLs must not contain credentials.")
+    if parsed.hostname not in _YOUTUBE_HOSTS:
+        raise ValueError("Only approved YouTube hostnames are supported.")
+    if parsed.port not in (None, 443):
+        raise ValueError("Invalid YouTube URL port.")
+
+    video_id = None
+    if parsed.hostname == "youtu.be":
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) == 1:
+            video_id = parts[0]
+    else:
+        path_parts = [part for part in parsed.path.split("/") if part]
+        if parsed.path == "/watch":
+            video_id = _query_value(parsed.query, "v")
+        elif len(path_parts) == 2 and path_parts[0] in {"shorts", "live", "embed"}:
+            video_id = path_parts[1]
+        else:
+            raise ValueError(
+                "Unsupported YouTube URL; provide a video, shorts, live, or embed URL."
+            )
+
+    if not video_id:
+        raise ValueError("YouTube playlist-only URLs are not individual tracks.")
+    if not _VIDEO_ID.fullmatch(video_id):
+        raise ValueError("Invalid YouTube video ID.")
+    return video_id
+
+
+def normalize_youtube_url(value: str) -> str:
+    """Normalize a supported YouTube URL to a stable individual-video URL."""
+    video_id = extract_youtube_video_id(value)
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def parse_youtube_url(value: str) -> str:
+    """Compatibility name for dedicated YouTube URL parsing."""
+    return normalize_youtube_url(value)
+
+
+def _query_value(query: str, name: str) -> str | None:
+    from urllib.parse import parse_qs
+
+    values = parse_qs(query, keep_blank_values=True).get(name)
+    return values[0] if values else None
+
+
+def _youtube_source_key(value: str) -> str:
+    try:
+        return normalize_youtube_url(value)
+    except ValueError:
+        return value
+
+
+def extract_youtube_url_if_valid(value: str) -> str | None:
+    """Return the original URL when it is a supported individual video URL."""
+    try:
+        extract_youtube_video_id(value)
+        return value
+    except ValueError:
+        return None
+
 
 def is_youtube_url(value: str) -> bool:
     """Return whether value is an HTTPS URL on a supported YouTube host."""
     try:
-        parsed = urlparse(value)
-        return (
-            parsed.scheme == "https"
-            and parsed.hostname in _YOUTUBE_HOSTS
-            and parsed.username is None
-            and parsed.password is None
-            and parsed.port in (None, 443)
-            and bool(parsed.path.strip("/"))
-        )
-    except ValueError:
+        extract_youtube_video_id(value)
+        return True
+    except (ValueError, AttributeError):
         return False
 
 
 def validate_track_source(value: str) -> str:
     """Validate a local audio path or a directly streamed YouTube URL."""
-    if is_youtube_url(value):
+    if extract_youtube_url_if_valid(value) is not None:
         return value
     try:
         parsed = urlparse(value)
@@ -57,7 +127,14 @@ class TrackQueue:
         shuffle: bool = False,
         rng: random.Random | None = None,
     ) -> None:
-        self._tracks = list(dict.fromkeys(tracks))
+        unique_tracks: list[str] = []
+        seen: set[str] = set()
+        for track in tracks:
+            key = _youtube_source_key(track)
+            if key not in seen:
+                seen.add(key)
+                unique_tracks.append(track)
+        self._tracks = unique_tracks
         for track in self._tracks:
             try:
                 has_scheme = bool(urlparse(track).scheme)
@@ -91,7 +168,8 @@ class TrackQueue:
     def add(self, track: str) -> int:
         """Validate and enqueue a track, returning its 1-based queue position."""
         validate_track_source(track)
-        if track in self._tracks:
+        key = _youtube_source_key(track)
+        if any(_youtube_source_key(existing) == key for existing in self._tracks):
             raise ValueError("That track is already in the queue.")
         self._tracks.append(track)
         if self.shuffle and self._started:
