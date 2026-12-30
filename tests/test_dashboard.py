@@ -1,0 +1,262 @@
+import curses
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from app_config import LaunchConfiguration
+from audio_view import AudioView
+from controller import ApplicationController
+from dashboard_controller import DashboardController
+from dashboard_view import DashboardView
+from launch import (
+    _build_configured_audio_view,
+    _configuration_from_args,
+    _run_configuration,
+    build_parser,
+    main,
+)
+from music_queue import TrackQueue
+
+
+class ScriptedDashboardView(DashboardView):
+    def __init__(self, keys=(), prompts=()):
+        self.keys = iter(keys)
+        self.prompts = iter(prompts)
+        self.drawn = 0
+        self.previews = 0
+        self.messages = []
+
+    def draw(self, *_args):
+        self.drawn += 1
+
+    def read_key(self, _screen):
+        return next(self.keys)
+
+    def prompt(self, *_args, **_kwargs):
+        return next(self.prompts)
+
+    def show_message(self, _screen, message):
+        self.messages.append(message)
+
+    def show_preview(self, *_args):
+        self.previews += 1
+
+
+class ConfigurationDashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.tracks = [
+            str(Path(self.temporary_directory.name) / f"song-{index}.ogg")
+            for index in range(3)
+        ]
+        for track in self.tracks:
+            Path(track).touch()
+        self.screen = Mock()
+        self.screen.getmaxyx.return_value = (24, 80)
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_dashboard_toggles_features_adjusts_volume_and_previews(self, wrapper):
+        view = ScriptedDashboardView(
+            keys=[
+                ord("m"),
+                ord("b"),
+                ord("s"),
+                ord("f"),
+                ord("v"),
+                curses.KEY_RIGHT,
+                10,
+                10,
+                10,
+            ]
+        )
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+        settings = DashboardController(view=view).run()
+        self.assertTrue(settings.music_enabled)
+        self.assertTrue(settings.sound_enabled)
+        self.assertTrue(settings.shuffle_enabled)
+        self.assertTrue(settings.fireworks_enabled is False)
+        self.assertEqual(settings.volume, 75)
+        self.assertEqual(view.previews, 1)
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_dashboard_adds_deletes_and_reorders_tracks(self, wrapper):
+        view = ScriptedDashboardView(
+            keys=[
+                ord("a"),
+                ord("a"),
+                curses.KEY_UP,
+                ord(">"),
+                ord("d"),
+                ord("q"),
+            ],
+            prompts=[self.tracks[0], self.tracks[1]],
+        )
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+        settings = LaunchConfiguration()
+        controller = DashboardController(settings, view)
+        self.assertIsNone(controller.run())
+        self.assertEqual(settings.queue.tracks, (self.tracks[1],))
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_dashboard_keyboard_controls_edit_reserved_tracks(self, wrapper):
+        view = ScriptedDashboardView(
+            keys=[ord("c"), ord("g"), ord("q")],
+            prompts=[self.tracks[0], self.tracks[1]],
+        )
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+        settings = LaunchConfiguration(queue=TrackQueue(self.tracks))
+        controller = DashboardController(settings, view)
+        self.assertIsNone(controller.run())
+        self.assertEqual(settings.countdown_track, self.tracks[0])
+        self.assertEqual(settings.celebration_track, self.tracks[1])
+        self.assertEqual(settings.queue.tracks, (self.tracks[2],))
+
+    def test_configuration_rejects_bad_duration_timezone_and_audio_sources(self):
+        with self.assertRaisesRegex(ValueError, "Duration"):
+            LaunchConfiguration(duration="not-a-duration").validate()
+        with self.assertRaisesRegex(ValueError, "Unknown timezone"):
+            LaunchConfiguration(timezone="Not/AZone").validate()
+        settings = LaunchConfiguration()
+        with self.assertRaisesRegex(ValueError, "existing audio file"):
+            settings.queue.add("https://example.com/song.mp3")
+        with self.assertRaisesRegex(ValueError, "future"):
+            LaunchConfiguration(at="2000-01-01 00:00:00").validate()
+
+    def test_cli_options_initialize_the_shared_configuration_model(self):
+        args = build_parser().parse_args(
+            [
+                "--duration",
+                "2h",
+                "--event",
+                "Launch",
+                "--sound",
+                "--music",
+                "--shuffle",
+                "--volume",
+                "45",
+                "--track",
+                self.tracks[0],
+                "--countdown-music",
+                self.tracks[1],
+                "--celebration-music",
+                self.tracks[2],
+            ]
+        )
+        settings = _configuration_from_args(args)
+        self.assertEqual(settings.duration, "2h")
+        self.assertEqual(settings.event_name, "Launch")
+        self.assertTrue(settings.sound_enabled)
+        self.assertTrue(settings.music_enabled)
+        self.assertTrue(settings.shuffle_enabled)
+        self.assertEqual(settings.volume, 45)
+        self.assertEqual(settings.queue.tracks, (self.tracks[0],))
+        self.assertEqual(settings.countdown_track, self.tracks[1])
+        self.assertEqual(settings.celebration_track, self.tracks[2])
+
+    def test_reserved_cli_celebration_track_is_removed_from_regular_queue(self):
+        args = build_parser().parse_args(
+            [
+                "--duration",
+                "10m",
+                "--music",
+                "--shuffle",
+                "--track",
+                self.tracks[0],
+                "--track",
+                self.tracks[1],
+                "--celebration-music",
+                self.tracks[0],
+            ]
+        )
+        settings = _configuration_from_args(args)
+        self.assertEqual(settings.queue.tracks, (self.tracks[1],))
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_dashboard_event_editor_validates_and_applies_settings(self, wrapper):
+        view = ScriptedDashboardView(
+            keys=[ord("e"), ord("q")],
+            prompts=[
+                "Graduation",
+                "30m",
+                "2099-05-21 10:00:00",
+                "America/Los_Angeles",
+            ],
+        )
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+        settings = LaunchConfiguration()
+        self.assertIsNone(DashboardController(settings, view).run())
+        self.assertEqual(settings.event_name, "Graduation")
+        self.assertEqual(settings.duration, "30m")
+        self.assertEqual(settings.at, "2099-05-21 10:00:00")
+        self.assertEqual(settings.timezone, "America/Los_Angeles")
+
+    def test_audio_disabled_configuration_stays_disabled(self):
+        settings = LaunchConfiguration()
+        audio = _build_configured_audio_view(
+            settings, queue_interface=False, chime=None
+        )
+        self.assertFalse(audio.active)
+        self.assertFalse(audio.music_enabled)
+        self.assertFalse(audio.sound_enabled)
+
+    def test_fireworks_can_be_disabled_without_disabling_countdown(self):
+        runner = Mock()
+        runner.run.return_value = True
+        view = Mock()
+        controller = ApplicationController(
+            runner,
+            view,
+            audio_view=AudioView(player=None),
+            fireworks_enabled=False,
+        )
+        self.assertTrue(controller.run(duration="10s"))
+        runner.run.assert_called_once_with("10s", "Countdown")
+        view.animate.assert_not_called()
+
+    def test_disabling_fireworks_does_not_cut_off_completion_music(self):
+        runner = Mock()
+        runner.run.return_value = True
+        player = Mock()
+        audio = AudioView(
+            player=player,
+            music_enabled=True,
+            celebration_track="https://youtu.be/party",
+        )
+        controller = ApplicationController(
+            runner, Mock(), audio_view=audio, fireworks_enabled=False
+        )
+        self.assertTrue(controller.run(duration="10s"))
+        player.play.assert_called_once_with("https://youtu.be/party", 70)
+        player.stop.assert_not_called()
+
+    @patch("launch.TerminalView")
+    @patch("launch.TermdownRunner")
+    def test_configuration_runs_with_every_optional_feature_disabled(
+        self, runner_type, view_type
+    ):
+        runner_type.return_value.run.return_value = True
+        settings = LaunchConfiguration(fireworks_enabled=False)
+        self.assertEqual(
+            _run_configuration(settings, queue_interface=False), 0
+        )
+        runner_type.return_value.run.assert_called_once_with("5m", "Countdown")
+        view_type.return_value.animate.assert_not_called()
+
+    @patch("launch._run_configuration", return_value=0)
+    @patch("launch.DashboardController")
+    def test_no_argument_tty_launch_opens_dashboard(self, dashboard, run):
+        dashboard.return_value.run.return_value = LaunchConfiguration()
+        with patch("launch.sys.stdin") as stdin, patch(
+            "launch.sys.stdout"
+        ) as stdout:
+            stdin.isatty.return_value = True
+            stdout.isatty.return_value = True
+            self.assertEqual(main([]), 0)
+        dashboard.return_value.run.assert_called_once()
+        run.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

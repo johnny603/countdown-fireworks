@@ -1,11 +1,11 @@
 import io
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from audio_view import AudioView
 from controller import ApplicationController
 from countdown import parse_timespec_seconds
-from launch import _build_audio_view, build_parser
+from launch import _build_audio_view, _queue_interface_enabled, build_parser
 
 
 class TTYOutput(io.StringIO):
@@ -61,11 +61,14 @@ class AudioViewTests(unittest.TestCase):
             [call.args[0] for call in self.player.set_volume.call_args_list],
             [35],
         )
+        self.assertEqual(view.display_volume, 35)
         self.assertEqual(self.player.play.call_args.args[0], "one.ogg")
         now[0] += 5
         view.update_transition()
         self.assertEqual(self.player.play.call_args.args[0], "countdown.ogg")
         self.assertEqual(self.player.play.call_args.args[1], 70)
+        self.assertEqual(self.player.play.call_args.args[2], True)
+        self.assertEqual(view.display_volume, 70)
         self.assertEqual(
             [call.args[0] for call in self.player.set_volume.call_args_list],
             [35, 0],
@@ -74,9 +77,29 @@ class AudioViewTests(unittest.TestCase):
     def test_transition_without_background_starts_countdown_track_immediately(self):
         view = self.make_view(countdown_track="countdown.ogg", tracks=())
         view.begin_countdown_transition()
-        self.player.play.assert_called_once_with("countdown.ogg", 70)
+        self.player.play.assert_called_once_with("countdown.ogg", 70, True)
         view.update_transition()
         self.player.play.assert_called_once()
+
+    def test_countdown_music_remains_reserved_when_regular_queue_was_empty(self):
+        view = self.make_view(countdown_track="countdown.ogg", tracks=())
+        view.begin_countdown_transition()
+        with patch("audio_view.os.path.isfile", return_value=True):
+            view.add_track("late-track.ogg")
+        self.assertFalse(view.skip_track())
+        self.assertEqual(self.player.play.call_count, 1)
+        self.assertEqual(self.player.play.call_args.args[0], "countdown.ogg")
+
+    def test_enabling_music_inside_final_two_hours_starts_countdown_track(self):
+        view = AudioView(
+            player=self.player,
+            tracks=("one.ogg",),
+            countdown_track="countdown.ogg",
+            music_allowed=True,
+        )
+        view.begin_countdown_transition()
+        self.assertTrue(view.set_music_enabled(True))
+        self.player.play.assert_called_once_with("countdown.ogg", 70, True)
 
     def test_final_beeps_increase_and_ignore_out_of_range_or_duplicate_ticks(self):
         output = TTYOutput()
@@ -107,6 +130,30 @@ class AudioViewTests(unittest.TestCase):
         view.stop()
         self.player.play.assert_not_called()
         self.player.set_volume.assert_not_called()
+
+    def test_tracks_can_be_added_and_skipped_while_music_is_playing(self):
+        view = self.make_view(tracks=("one.ogg", "two.ogg"))
+        view.start_music()
+        view.next_hourly_track()
+        with patch("audio_view.os.path.isfile", return_value=True):
+            view.add_track("three.ogg")
+        self.assertTrue(view.skip_track())
+        self.assertEqual(self.player.play.call_args.args[0], "three.ogg")
+        self.assertTrue(view.pause_music())
+        self.assertTrue(view.resume_music())
+        self.player.pause.assert_any_call(True)
+        self.player.pause.assert_any_call(False)
+
+    def test_mute_does_not_allow_interactive_add_to_enable_music(self):
+        view = AudioView(
+            player=self.player,
+            music_allowed=False,
+            warning=self.warnings.append,
+        )
+        with patch("audio_view.os.path.isfile", return_value=True):
+            view.add_track("queued.ogg")
+        self.assertFalse(view.music_enabled)
+        self.player.play.assert_not_called()
 
     def test_playback_error_is_reported_without_crashing_countdown(self):
         self.player.play.side_effect = OSError("device unavailable")
@@ -164,6 +211,22 @@ class CountdownAudioCoordinationTests(unittest.TestCase):
         self.assertFalse(audio.music_enabled)
         self.assertFalse(audio.sound_enabled)
         self.assertIsNone(audio.chime)
+
+    def test_queue_interface_is_enabled_automatically_for_terminal_input(self):
+        args = build_parser().parse_args([])
+        with patch("launch.sys.stdin", TTYOutput()), patch(
+            "launch.sys.stdout", TTYOutput()
+        ), patch("launch.MPVAudioPlayer"):
+            self.assertTrue(_queue_interface_enabled(args))
+            audio = _build_audio_view(args)
+        self.assertTrue(audio.music_enabled)
+        self.assertTrue(audio.active)
+
+        args = build_parser().parse_args(["--no-queue-interface"])
+        with patch("launch.sys.stdin", TTYOutput()), patch(
+            "launch.sys.stdout", TTYOutput()
+        ):
+            self.assertFalse(_queue_interface_enabled(args))
 
 
 if __name__ == "__main__":

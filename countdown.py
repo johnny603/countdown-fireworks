@@ -77,7 +77,7 @@ class TermdownRunner:
         self,
         timespec: str,
         title: str,
-        on_update: Callable[[float, int | None], None],
+        on_update: Callable[[float, int | None], bool | None],
     ) -> bool:
         """Run termdown and report elapsed and estimated remaining seconds."""
         try:
@@ -88,7 +88,8 @@ class TermdownRunner:
                     "--title",
                     title,
                     timespec,
-                ]
+                ],
+                stdin=subprocess.DEVNULL,
             )
         except FileNotFoundError as exc:
             raise RuntimeError(
@@ -107,9 +108,11 @@ class TermdownRunner:
                     if total_seconds is not None
                     else None
                 )
-                on_update(elapsed, remaining)
+                should_cancel = on_update(elapsed, remaining) is False
                 if return_code is not None:
                     return self._completed(return_code)
+                if should_cancel:
+                    return False
                 time.sleep(0.25)
         finally:
             if process.poll() is None:
@@ -117,6 +120,11 @@ class TermdownRunner:
                     process.terminate()
                 except ProcessLookupError:
                     pass
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
     @staticmethod
     def _completed(return_code: int) -> bool:

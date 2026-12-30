@@ -10,6 +10,7 @@ A lightweight, terminal-native event countdown that uses [`termdown`](https://gi
 - Animate rockets, gravity-driven particles, fading trails, and five explosion patterns.
 - Use ANSI color when the terminal supports it; honor `NO_COLOR`.
 - Optionally play background, countdown, and celebration music, with terminal-bell effects.
+- Manage an active music queue from the terminal, including local tracks and streamed YouTube URLs.
 - Restore cursor visibility when the animation exits or is interrupted.
 - Keep the countdown engine and animation independent for testing.
 
@@ -44,7 +45,30 @@ python launch.py 30s
 python launch.py --duration 2h --event "Doors open"
 ```
 
-With no arguments, the application counts down for five minutes.
+With no arguments in an interactive terminal, `launch.py` opens the
+configuration dashboard. In a non-interactive terminal it retains the
+five-minute default countdown.
+
+The dashboard uses single-key controls:
+
+| Key | Action |
+| --- | --- |
+| `A` | Add an existing audio file or HTTPS YouTube URL |
+| `D` | Delete the selected upcoming track |
+| `Up` / `Down` | Select a queue track |
+| `<` / `>` | Reorder the selected track |
+| `S` / `M` / `B` / `F` | Toggle shuffle, music, sound effects, or fireworks |
+| `V` | Adjust volume with Left/Right; Enter saves, Escape cancels |
+| `C` / `G` | Select/clear countdown or celebration music |
+| `E` | Edit event name, duration/date-time, and timezone |
+| `Enter` | Preview settings; Enter again starts the countdown |
+| `Escape` | Return from preview or cancel the current prompt |
+| `Q` | Quit the dashboard |
+
+The dashboard starts with a five-minute `Countdown` event, music and sound
+disabled, shuffle disabled, fireworks enabled, and volume at 70%. Event times
+must be future ISO datetimes in the selected IANA timezone. The dashboard
+validates settings before preview and again before launch.
 
 Schedule an event in a timezone:
 
@@ -70,13 +94,54 @@ python launch.py --duration 3h --event "A small celebration" \
 
 Music tracks play in queue order and advance hourly without looping when the queue
 is exhausted. At two hours remaining, the current track fades down over 30 seconds
-before the optional countdown track starts. `--sound` enables progressively
+before the optional countdown track starts; that track loops until the event
+completes. `--sound` enables progressively
 stronger terminal-bell ticks in the final ten seconds and an event-completion
 chime. A chime file can be selected with `--chime FILE`; it plays alongside
 configured celebration music. `--mute` overrides all audio options. Music is off
 by default, requires `mpv`, and reports playback problems without interrupting
 the countdown or fireworks. Terminal bells are only emitted to interactive
 terminals.
+
+When a countdown is running in an interactive terminal, queue controls accept
+line commands without pausing countdown updates:
+
+| Command | Shortcut | Action |
+| --- | --- | --- |
+| `add TRACK` | `a TRACK` | Add an existing local file or HTTPS YouTube URL |
+| `remove N` | `d N` | Remove upcoming track N |
+| `move N M` | `m N M` | Move upcoming track N to position M |
+| `pause` / `resume` | `p` / `r` | Pause or resume the current track |
+| `next` | `n` | Skip to the next regular queued track |
+| `list` | `l` | Show current track, upcoming tracks, playback status, and volume |
+| `shuffle on` / `shuffle off` | `s on` / `s off` | Choose random or sequential playback |
+| `music on` / `music off` | `m on` / `m off` | Start or stop music playback |
+| `help` / `quit` | `h` / `q` | Show commands or cancel the countdown |
+
+`--shuffle` starts in shuffle mode. The queue visits regular tracks without
+repeating them; new tracks can be added during playback. Celebration music is
+kept separate from this queue and is only started after the countdown completes.
+YouTube links are passed directly to `mpv` for streaming; this application does
+not download or store audio. YouTube streaming depends on the installed `mpv`
+build and its configured support for YouTube URLs. `--no-queue-interface`
+disables the live queue controls; non-interactive runs do not prompt. Supplying
+any CLI arguments skips the configuration dashboard and uses those CLI values.
+All existing options remain available, including `--sound`, `--music`,
+`--track`, `--countdown-music`, `--celebration-music`, and `--volume`.
+`--no-fireworks` disables the celebration animation while preserving the
+countdown and configured sound/music behavior.
+
+For example:
+
+```bash
+python launch.py --duration 3h --music --shuffle \
+  --track music/first.ogg \
+  --track 'https://www.youtube.com/watch?v=VIDEO_ID' \
+  --countdown-music music/last-two-hours.ogg \
+  --celebration-music music/celebration.ogg
+```
+
+Replace `VIDEO_ID` with a YouTube video available to your configured `mpv`.
 
 The fireworks continue until `Ctrl+C`. The previous duration shorthand (`python launch.py 10m`) and direct animation entry point (`python fireworks.py`) remain available.
 
@@ -97,7 +162,9 @@ The small set of modules follows MVC boundaries and dependency inversion without
 - **Models and business logic:** `event.py` handles event/time calculations; `firework_engine.py` contains rockets, particles, and interchangeable explosion patterns.
 - **View:** `terminal_view.py` owns terminal dimensions, color, banner, and frame rendering.
 - **Controller:** `controller.py` coordinates an injected countdown runner and view.
-- **Audio view:** `audio_view.py` owns sequential music playback, volume fades, and sound effects through an injected player; its optional `mpv` adapter uses IPC for live volume control.
+- **Audio view:** `audio_view.py` coordinates sequential or shuffled playback, volume fades, and sound effects through an injected player; its optional `mpv` adapter uses IPC for live volume control.
+- **Queue model and view:** `music_queue.py` owns regular-track ordering, shuffle, and source validation; `queue_view.py` presents status and reads line-oriented commands without blocking countdown progress.
+- **Launch configuration:** `app_config.py` validates dashboard and CLI settings; `dashboard_controller.py` handles setting changes and `dashboard_view.py` renders the interactive terminal dashboard.
 - **Countdown adapter:** `countdown.py` defines the runner interface and the `termdown` subprocess implementation.
 - **CLI:** `launch.py` parses options and wires the components.
 - **Compatibility entry point:** `fireworks.py` keeps the original direct fireworks command.

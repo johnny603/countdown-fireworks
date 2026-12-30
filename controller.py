@@ -1,12 +1,14 @@
 """Application orchestration."""
 
 from datetime import datetime
+import shlex
 from typing import Callable
 
 from audio_view import AudioView
 from countdown import CountdownRunner
 from event import Event
 from firework_engine import FireworkEngine
+from queue_view import QueueTerminalView
 from terminal_view import TerminalView
 
 
@@ -20,12 +22,16 @@ class ApplicationController:
         fireworks: FireworkEngine | None = None,
         now: Callable[[], datetime] = lambda: datetime.now().astimezone(),
         audio_view: AudioView | None = None,
+        queue_view: QueueTerminalView | None = None,
+        fireworks_enabled: bool = True,
     ) -> None:
         self.countdown_runner = countdown_runner
         self.view = view
         self.fireworks = fireworks or FireworkEngine()
         self.now = now
         self.audio_view = audio_view
+        self.queue_view = queue_view
+        self.fireworks_enabled = fireworks_enabled
         self._last_music_hour = 0
 
     def run(
@@ -47,10 +53,18 @@ class ApplicationController:
                 else duration
             )
         audio_active = self.audio_view is not None and self.audio_view.active
+        completed = False
         try:
             if audio_active:
                 self._last_music_hour = 0
                 self.audio_view.start_music()
+            if self.queue_view is not None and self.audio_view is not None:
+                self.queue_view.show(
+                    self.audio_view.queue,
+                    self.audio_view.playback_status,
+                    self.audio_view.display_volume,
+                )
+            if audio_active or self.queue_view is not None:
                 run_with_updates = getattr(
                     self.countdown_runner, "run_with_updates", None
                 )
@@ -66,22 +80,36 @@ class ApplicationController:
                 completed = self.countdown_runner.run(timespec, event_name)
             if not completed:
                 return False
+            audio_active = self.audio_view is not None and self.audio_view.active
             if audio_active:
                 self.audio_view.celebrate()
-            self.view.animate(
-                event_name,
-                self.fireworks,
-                sound=sound if not audio_active else False,
-            )
+            if self.fireworks_enabled:
+                self.view.animate(
+                    event_name,
+                    self.fireworks,
+                    sound=sound if not audio_active else False,
+                )
             return True
         finally:
-            if audio_active:
+            preserve_final_audio = completed and not self.fireworks_enabled
+            if (
+                self.audio_view is not None
+                and self.audio_view.active
+                and not preserve_final_audio
+            ):
                 self.audio_view.stop()
 
-    def _audio_update(self, elapsed: float, remaining: int | None) -> None:
+    def _audio_update(
+        self, elapsed: float, remaining: int | None
+    ) -> bool | None:
         """Coordinate time-based audio events without owning audio playback."""
         if self.audio_view is None:
-            return
+            return None
+        self.audio_view.check_playback()
+        if self.queue_view is not None:
+            command = self.queue_view.poll()
+            if command and not self._handle_queue_command(command):
+                return False
         hour = int(elapsed // 3600)
         while self._last_music_hour < hour:
             self._last_music_hour += 1
@@ -90,3 +118,91 @@ class ApplicationController:
             self.audio_view.begin_countdown_transition()
         self.audio_view.update_transition()
         self.audio_view.final_countdown(remaining)
+        return None
+
+    def _handle_queue_command(self, command: str) -> bool:
+        """Dispatch one user command; return false when countdown should stop."""
+        if self.queue_view is None or self.audio_view is None:
+            return True
+        try:
+            parts = shlex.split(command)
+            if not parts:
+                return True
+            action, *arguments = parts
+            if (
+                action.lower() == "m"
+                and len(arguments) == 1
+                and arguments[0].lower() in {"on", "off"}
+            ):
+                action = "music"
+            aliases = {
+                "a": "add",
+                "d": "remove",
+                "m": "move",
+                "p": "pause",
+                "r": "resume",
+                "n": "next",
+                "l": "list",
+                "s": "shuffle",
+                "?": "help",
+                "h": "help",
+                "q": "quit",
+            }
+            action = aliases.get(action.lower(), action.lower())
+            audio = self.audio_view
+            if action == "quit":
+                self.queue_view.message("Countdown canceled.")
+                return False
+            if action == "help":
+                self.queue_view.message(self.queue_view.INSTRUCTIONS)
+            elif action == "list":
+                self.queue_view.display(
+                    audio.queue, audio.playback_status, audio.display_volume
+                )
+            elif action == "add" and len(arguments) == 1:
+                position = audio.add_track(arguments[0])
+                self.queue_view.message(f"Added at queue position {position}.")
+            elif action == "remove" and len(arguments) == 1:
+                track = audio.remove_track(int(arguments[0]))
+                self.queue_view.message(f"Removed {track}.")
+            elif action == "move" and len(arguments) == 2:
+                audio.move_track(int(arguments[0]), int(arguments[1]))
+                self.queue_view.message("Queue order updated.")
+            elif action == "pause" and not arguments:
+                self.queue_view.message(
+                    "Music paused." if audio.pause_music()
+                    else "No playing track to pause."
+                )
+            elif action == "resume" and not arguments:
+                self.queue_view.message(
+                    "Music resumed." if audio.resume_music()
+                    else "No paused track to resume."
+                )
+            elif action == "next" and not arguments:
+                self.queue_view.message(
+                    "Skipped to the next track."
+                    if audio.skip_track()
+                    else "No next regular track is available."
+                )
+            elif action == "shuffle" and len(arguments) == 1:
+                mode = arguments[0].lower()
+                if mode not in {"on", "off"}:
+                    raise ValueError("Use 'shuffle on' or 'shuffle off'.")
+                audio.set_shuffle(mode == "on")
+                self.queue_view.message(f"Shuffle {mode}.")
+            elif action == "music" and len(arguments) == 1:
+                mode = arguments[0].lower()
+                if mode not in {"on", "off"}:
+                    raise ValueError("Use 'music on' or 'music off'.")
+                if not audio.set_music_enabled(mode == "on"):
+                    raise ValueError("Music cannot be enabled while muted.")
+                self.queue_view.message(f"Music {mode}.")
+            else:
+                raise ValueError("Invalid command. Type 'h' for help.")
+            if action not in {"list", "help"}:
+                self.queue_view.display(
+                    audio.queue, audio.playback_status, audio.display_volume
+                )
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.queue_view.message(f"Queue command failed: {exc}")
+        return True

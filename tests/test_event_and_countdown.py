@@ -96,6 +96,21 @@ class TermdownRunnerTests(unittest.TestCase):
         self.assertEqual(updates, [(0.0, 10), (1.0, 9)])
         process.terminate.assert_not_called()
 
+    @patch("countdown.time.monotonic", return_value=100.0)
+    @patch("countdown.subprocess.Popen")
+    def test_progress_callback_can_cancel_and_reaps_termdown(
+        self, popen, monotonic
+    ):
+        process = popen.return_value
+        process.poll.return_value = None
+        self.assertFalse(
+            TermdownRunner().run_with_updates(
+                "10s", "Launch", lambda _elapsed, _remaining: False
+            )
+        )
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=1)
+
 
 if __name__ == "__main__":
     unittest.main()
