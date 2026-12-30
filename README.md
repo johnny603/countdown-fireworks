@@ -18,6 +18,7 @@ A lightweight, terminal-native event countdown that uses [`termdown`](https://gi
 
 - Python 3.10 or later
 - `termdown`
+- macOS built-in `afplay` for music (YouTube playback also needs `yt-dlp`)
 - A terminal that supports cursor movement for animation; ANSI colors are optional
 
 ## Installation
@@ -28,12 +29,13 @@ cd countdown-fireworks
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install termdown
+python -m pip install termdown yt-dlp
 ```
 
-No third-party Python package is needed for the fireworks engine or tests.
-Optional music playback uses the `mpv` executable and its Unix-domain IPC support;
-the application remains usable without it.
+`termdown` is the countdown engine. `yt-dlp` is only used for YouTube audio;
+local audio playback uses macOS's built-in `afplay`. No Homebrew, Xcode, or
+`mpv` installation is required. On non-macOS platforms the countdown and
+fireworks still work, but this audio backend is unavailable.
 
 ## Usage
 
@@ -60,6 +62,7 @@ The dashboard uses single-key controls:
 | `S` / `M` / `B` / `F` | Toggle shuffle, music, sound effects, or fireworks |
 | `V` | Adjust volume with Left/Right; Enter saves, Escape cancels |
 | `C` / `G` | Select/clear countdown or celebration music |
+| `T` | Play the built-in macOS test sound |
 | `E` | Edit event name, duration/date-time, and timezone |
 | `Enter` | Preview settings; Enter again starts the countdown |
 | `Escape` | Return from preview or cancel the current prompt |
@@ -93,15 +96,16 @@ python launch.py --duration 3h --event "A small celebration" \
 ```
 
 Music tracks play in queue order and advance hourly without looping when the queue
-is exhausted. At two hours remaining, the current track fades down over 30 seconds
-before the optional countdown track starts; that track loops until the event
-completes. `--sound` enables progressively
+is exhausted. At two hours remaining, the optional countdown track starts after
+the configured 30-second transition; that track loops until the event completes.
+`--sound` enables progressively
 stronger terminal-bell ticks in the final ten seconds and an event-completion
 chime. A chime file can be selected with `--chime FILE`; it plays alongside
 configured celebration music. `--mute` overrides all audio options. Music is off
-by default, requires `mpv`, and reports playback problems without interrupting
-the countdown or fireworks. Terminal bells are only emitted to interactive
-terminals.
+by default and reports playback problems without interrupting the countdown or
+fireworks. Music uses `afplay`; YouTube audio is downloaded by `yt-dlp` to a
+temporary directory and removed when playback ends. Terminal bells are only
+emitted to interactive terminals.
 
 When a countdown is running in an interactive terminal, queue controls accept
 line commands without pausing countdown updates:
@@ -121,13 +125,11 @@ line commands without pausing countdown updates:
 `--shuffle` starts in shuffle mode. The queue visits regular tracks without
 repeating them; new tracks can be added during playback. Celebration music is
 kept separate from this queue and is only started after the countdown completes.
-YouTube links are passed directly to `mpv` for streaming; this application does
-not download or store audio. YouTube streaming depends on the installed `mpv`
-build and its configured support for YouTube URLs. `--no-queue-interface`
-disables the live queue controls; non-interactive runs do not prompt. Supplying
-any CLI arguments skips the configuration dashboard and uses those CLI values.
-All existing options remain available, including `--sound`, `--music`,
-`--track`, `--countdown-music`, `--celebration-music`, and `--volume`.
+`--no-queue-interface` disables the live queue controls; non-interactive runs do
+not prompt. Supplying any CLI arguments skips the configuration dashboard and
+uses those CLI values. All existing options remain available, including
+`--sound`, `--music`, `--track`, `--countdown-music`, `--celebration-music`, and
+`--volume`.
 `--no-fireworks` disables the celebration animation while preserving the
 countdown and configured sound/music behavior.
 
@@ -141,7 +143,21 @@ python launch.py --duration 3h --music --shuffle \
   --celebration-music music/celebration.ogg
 ```
 
-Replace `VIDEO_ID` with a YouTube video available to your configured `mpv`.
+Replace `VIDEO_ID` with a YouTube video available to yt-dlp.
+
+The backend plays local files supported by the installed macOS `afplay`/Core
+Audio codecs (commonly AIFF, WAV, MP3, and M4A/AAC). For YouTube, yt-dlp selects
+an audio-only M4A or other afplay-compatible format and downloads it without
+transcoding; it does not require FFmpeg. Some videos may not offer a compatible
+audio-only format and will report a playback error.
+
+`afplay` accepts volume when a track starts but has no live volume adjustment or
+seek/pause API. Pause and resume suspend and continue the player process; stopping
+and skipping terminate it. A configured volume is applied to each newly started
+track, but the existing gradual volume fade cannot be applied while a track is
+already playing. Looping restarts a completed audio file. The dashboard's `T`
+option plays macOS's built-in Glass sample at the configured volume to test the
+output.
 
 The fireworks continue until `Ctrl+C`. The previous duration shorthand (`python launch.py 10m`) and direct animation entry point (`python fireworks.py`) remain available.
 
@@ -162,7 +178,7 @@ The small set of modules follows MVC boundaries and dependency inversion without
 - **Models and business logic:** `event.py` handles event/time calculations; `firework_engine.py` contains rockets, particles, and interchangeable explosion patterns.
 - **View:** `terminal_view.py` owns terminal dimensions, color, banner, and frame rendering.
 - **Controller:** `controller.py` coordinates an injected countdown runner and view.
-- **Audio view:** `audio_view.py` coordinates sequential or shuffled playback, volume fades, and sound effects through an injected player; its optional `mpv` adapter uses IPC for live volume control.
+- **Audio view:** `audio_view.py` coordinates sequential or shuffled playback, transitions, and sound effects through an injected player; `AfplayPlayer` uses built-in macOS playback and yt-dlp for YouTube audio.
 - **Queue model and view:** `music_queue.py` owns regular-track ordering, shuffle, and source validation; `queue_view.py` presents status and reads line-oriented commands without blocking countdown progress.
 - **Launch configuration:** `app_config.py` validates dashboard and CLI settings; `dashboard_controller.py` handles setting changes and `dashboard_view.py` renders the interactive terminal dashboard.
 - **Countdown adapter:** `countdown.py` defines the runner interface and the `termdown` subprocess implementation.
@@ -179,7 +195,7 @@ Run the standard-library unit and integration-focused tests from the repository 
 python -m unittest discover -s tests -v
 ```
 
-Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, audio queue rotation and exhaustion, volume fades, two-hour transitions, final countdown sounds, celebration playback, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. Audio players are mocked; tests do not wait for a live countdown or require an interactive terminal.
+Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, audio queue rotation and exhaustion, mocked afplay/yt-dlp playback, pause/resume and process cleanup, volume transitions, final countdown sounds, celebration playback, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. Tests do not wait for a live countdown, download YouTube media, or require an interactive terminal.
 
 ## Troubleshooting
 
@@ -198,9 +214,32 @@ The application starts fireworks only after `termdown` returns status 0. Pressin
 
 **Music is unavailable**
 
-Install `mpv` and provide valid audio files with `--track`, `--countdown-music`,
-or `--celebration-music`. Music playback is optional; missing files or players
-are reported and do not stop the countdown.
+Music playback is available on macOS through the built-in `afplay`; it is not
+available on other platforms with this backend. Provide existing supported
+audio files with `--track`, `--countdown-music`, or `--celebration-music`.
+YouTube tracks additionally require yt-dlp in the active Python environment:
+
+```bash
+python -m pip install yt-dlp
+```
+
+Missing files, unavailable YouTube videos, network errors, and unsupported
+formats are reported without stopping the countdown. YouTube audio is cached
+only for the duration of playback.
+
+**YouTube playback fails**
+
+Check that yt-dlp is installed in the same Python environment used to launch
+the app, that the video is available, and that the network can reach YouTube.
+The application requests an audio-only format supported by `afplay`; it does
+not transcode formats requiring FFmpeg.
+
+**Pause or volume controls behave differently**
+
+`afplay` cannot adjust volume or seek while a track is playing. Pause/resume
+uses operating-system process signals, and volume changes take effect on the
+next track. The two-hour countdown transition therefore switches tracks but
+cannot fade the current track's volume.
 
 **A target time is rejected**
 

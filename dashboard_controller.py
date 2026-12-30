@@ -1,6 +1,7 @@
 """Interaction and settings validation for the launch dashboard."""
 
 import curses
+from collections.abc import Callable
 from typing import Any
 
 from app_config import LaunchConfiguration
@@ -14,9 +15,11 @@ class DashboardController:
         self,
         settings: LaunchConfiguration | None = None,
         view: DashboardView | None = None,
+        test_audio: Callable[[int], None] | None = None,
     ) -> None:
         self.settings = settings or LaunchConfiguration()
         self.view = view or DashboardView()
+        self.test_audio = test_audio
         self._selected = 0
 
     def run(self) -> LaunchConfiguration | None:
@@ -74,6 +77,8 @@ class DashboardController:
                 )
             elif key in (ord("v"), ord("V")):
                 status = self._adjust_volume(screen)
+            elif key in (ord("t"), ord("T")):
+                status = self._test_audio()
             elif key in (ord("e"), ord("E")):
                 status = self._edit_event(screen)
             elif key in (ord("c"), ord("C")):
@@ -201,6 +206,15 @@ class DashboardController:
             elif key == 27:
                 self.settings.volume = original
                 return "Volume change canceled."
+
+    def _test_audio(self) -> str:
+        if self.test_audio is None:
+            return "Audio test is unavailable on this platform."
+        try:
+            self.test_audio(self.settings.volume)
+        except (OSError, RuntimeError, ValueError) as exc:
+            return f"Audio test failed: {exc}"
+        return "Test audio played."
 
     def _preview(self, screen: Any) -> LaunchConfiguration | None:
         try:

@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from audio_view import AudioView, MPVAudioPlayer
+from audio_view import AfplayPlayer, AudioView
 from app_config import LaunchConfiguration
 from controller import ApplicationController
 from countdown import TermdownRunner
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments and _interactive_terminal():
         try:
-            settings = DashboardController().run()
+            settings = DashboardController(test_audio=_test_audio).run()
             if settings is None:
                 return 0
             return _run_configuration(settings, queue_interface=True)
@@ -224,9 +224,9 @@ def _build_configured_audio_view(
     player = effect_player = None
     if needs_player:
         try:
-            player = MPVAudioPlayer()
+            player = AfplayPlayer()
             if chime and music_enabled:
-                effect_player = MPVAudioPlayer()
+                effect_player = AfplayPlayer()
         except RuntimeError:
             player = None
             effect_player = None
@@ -242,6 +242,12 @@ def _build_configured_audio_view(
         volume=settings.volume,
         music_allowed=settings.music_allowed,
     )
+
+
+def _test_audio(volume: int) -> None:
+    player = AfplayPlayer()
+    player.set_volume(volume)
+    player.test_audio()
 
 
 def _build_audio_view(args: argparse.Namespace) -> AudioView:

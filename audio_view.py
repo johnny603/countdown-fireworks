@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -33,10 +34,12 @@ class AudioPlayer(Protocol):
 class MPVAudioPlayer:
     """Use optional mpv playback and its IPC socket for live volume control."""
 
+    supports_live_volume = True
+
     def __init__(self, executable: str | None = None) -> None:
         self.executable = executable or shutil.which("mpv")
         if self.executable is None:
-            raise RuntimeError("mpv is required for music playback.")
+            raise RuntimeError("The mpv executable was not found.")
         if not hasattr(socket, "AF_UNIX"):
             raise RuntimeError("mpv audio IPC is supported on Unix platforms.")
         self._process: subprocess.Popen[bytes] | None = None
@@ -122,6 +125,209 @@ class MPVAudioPlayer:
         if self._directory is not None:
             self._directory.cleanup()
             self._directory = None
+
+
+class AfplayPlayer:
+    """Play local files with macOS afplay and YouTube audio via yt-dlp."""
+
+    supports_live_volume = False
+    _YOUTUBE_FORMATS = (
+        "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=wav]/"
+        "bestaudio[ext=aiff]/bestaudio[ext=caf]"
+    )
+    _TEST_SOUND = "/System/Library/Sounds/Glass.aiff"
+
+    def __init__(self, executable: str | None = None) -> None:
+        if executable is None and sys.platform != "darwin":
+            raise RuntimeError("afplay music playback is available only on macOS.")
+        self.executable = executable or shutil.which("afplay")
+        if self.executable is None:
+            raise RuntimeError("The macOS afplay executable was not found.")
+        self._process: subprocess.Popen[bytes] | None = None
+        self._cache: tempfile.TemporaryDirectory[str] | None = None
+        self._play_path: str | None = None
+        self._loop = False
+        self._volume = 70
+
+    def play(self, path: str, volume: int, loop: bool = False) -> None:
+        if not 0 <= volume <= 100:
+            raise ValueError("volume must be between 0 and 100.")
+        if not is_youtube_url(path) and not os.path.isfile(path):
+            raise FileNotFoundError(f"Audio file was not found: {path}")
+        if "://" in path and not is_youtube_url(path):
+            raise ValueError("Only HTTPS YouTube URLs are supported.")
+
+        self.stop()
+        self._volume = volume
+        self._loop = loop
+        try:
+            if is_youtube_url(path):
+                self._play_path = self._download_youtube_audio(path)
+            else:
+                self._play_path = path
+            self._start_afplay()
+        except (OSError, RuntimeError, ValueError):
+            self._cleanup()
+            self._play_path = None
+            self._loop = False
+            raise
+
+    def set_volume(self, volume: int) -> None:
+        if not 0 <= volume <= 100:
+            raise ValueError("volume must be between 0 and 100.")
+        # afplay has no live-volume control; use this level on the next play.
+        self._volume = volume
+
+    def pause(self, paused: bool) -> None:
+        process = self._process
+        if process is None or process.poll() is not None:
+            return
+        try:
+            os.kill(process.pid, signal.SIGSTOP if paused else signal.SIGCONT)
+        except ProcessLookupError:
+            self.playback_result()
+
+    def playback_result(self) -> int | None:
+        """Return an exited process status, restarting looping tracks as needed."""
+        process = self._process
+        if process is None:
+            return None
+        result = process.poll()
+        if result is None:
+            return None
+        self._process = None
+        if self._loop and result == 0 and self._play_path is not None:
+            try:
+                self._start_afplay()
+                return None
+            except OSError:
+                self._cleanup()
+                self._play_path = None
+                self._loop = False
+                raise
+        self._cleanup()
+        self._play_path = None
+        self._loop = False
+        return result
+
+    def stop(self) -> None:
+        process = self._process
+        self._process = None
+        self._loop = False
+        try:
+            if process is not None and process.poll() is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+        finally:
+            self._cleanup()
+            self._play_path = None
+
+    def test_audio(self) -> None:
+        """Play the built-in macOS sample synchronously from the dashboard."""
+        if not os.path.isfile(self._TEST_SOUND):
+            raise RuntimeError("The built-in macOS test sound was not found.")
+        try:
+            result = subprocess.run(
+                [self.executable, "-v", str(self._volume / 100), self._TEST_SOUND],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                "afplay timed out while playing the test sound."
+            ) from exc
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"afplay could not play the test sound (status {result.returncode})."
+            )
+
+    def _download_youtube_audio(self, url: str) -> str:
+        cache = tempfile.TemporaryDirectory(prefix="countdown-audio-")
+        output_template = os.path.join(cache.name, "audio.%(ext)s")
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "yt_dlp",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "--format",
+                    self._YOUTUBE_FORMATS,
+                    "--output",
+                    output_template,
+                    url,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            if result.returncode != 0:
+                detail = (result.stderr or "").strip()
+                if "No module named yt_dlp" in detail:
+                    raise RuntimeError(
+                        "YouTube playback requires yt-dlp; install it with "
+                        "'python -m pip install yt-dlp'."
+                    )
+                raise RuntimeError(
+                    "Could not download YouTube audio"
+                    + (f": {detail[-500:]}" if detail else ".")
+                )
+            downloaded = [
+                os.path.join(cache.name, name)
+                for name in os.listdir(cache.name)
+                if os.path.isfile(os.path.join(cache.name, name))
+            ]
+            if not downloaded:
+                raise RuntimeError(
+                    "yt-dlp did not produce an afplay-compatible audio file."
+                )
+            self._cache = cache
+            return downloaded[0]
+        except subprocess.TimeoutExpired as exc:
+            cache.cleanup()
+            raise RuntimeError(
+                "Timed out while downloading YouTube audio."
+            ) from exc
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            cache.cleanup()
+            raise
+
+    def _start_afplay(self) -> None:
+        if self._play_path is None:
+            raise RuntimeError("No audio file is ready for playback.")
+        self._process = subprocess.Popen(
+            [
+                self.executable,
+                "-v",
+                str(self._volume / 100),
+                self._play_path,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def _cleanup(self) -> None:
+        if self._cache is not None:
+            self._cache.cleanup()
+            self._cache = None
 
 
 class AudioView:
@@ -272,7 +478,15 @@ class AudioView:
         result_reader = getattr(self.player, "playback_result", None)
         if not callable(result_reader):
             return
-        result = result_reader()
+        try:
+            result = result_reader()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.warning(f"Audio playback unavailable: {exc}")
+            self.current_track = None
+            self._last_set_volume = None
+            self.paused = False
+            self.player = None
+            return
         if isinstance(result, int):
             track = self.current_track
             self.current_track = None
@@ -321,6 +535,7 @@ class AudioView:
         target_volume = round(self.volume * (1.0 - progress))
         if (
             self.player is not None
+            and getattr(self.player, "supports_live_volume", True)
             and progress > 0
             and target_volume != self._last_set_volume
         ):
@@ -414,5 +629,8 @@ class AudioView:
 
     def _warn_missing_player(self) -> None:
         if not self._warned_missing_player:
-            self.warning("Music playback is unavailable; install mpv to enable it.")
+            self.warning(
+                "Audio playback is unavailable; music requires macOS afplay "
+                "and YouTube tracks also require yt-dlp."
+            )
             self._warned_missing_player = True

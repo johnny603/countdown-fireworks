@@ -54,8 +54,9 @@ class DashboardView:
             [
                 "",
                 "A Add track/YouTube URL | D Delete selected | E Edit event",
+                "T Test audio | V Volume | C Countdown music | G Celebration music",
                 "Enter Preview & start | Q Quit",
-                "YouTube URLs are streamed directly; no audio is downloaded.",
+                "YouTube audio is downloaded to a temporary cache for playback.",
                 status,
             ]
         )

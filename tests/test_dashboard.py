@@ -26,9 +26,11 @@ class ScriptedDashboardView(DashboardView):
         self.drawn = 0
         self.previews = 0
         self.messages = []
+        self.statuses = []
 
     def draw(self, *_args):
         self.drawn += 1
+        self.statuses.append(_args[-1])
 
     def read_key(self, _screen):
         return next(self.keys)
@@ -112,6 +114,21 @@ class ConfigurationDashboardTests(unittest.TestCase):
         self.assertEqual(settings.countdown_track, self.tracks[0])
         self.assertEqual(settings.celebration_track, self.tracks[1])
         self.assertEqual(settings.queue.tracks, (self.tracks[2],))
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_dashboard_test_audio_uses_injected_callback_and_reports_failure(
+        self, wrapper
+    ):
+        test_audio = Mock(side_effect=[None, RuntimeError("afplay unavailable")])
+        view = ScriptedDashboardView(keys=[ord("t"), ord("t"), ord("q")])
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+        controller = DashboardController(view=view, test_audio=test_audio)
+
+        self.assertIsNone(controller.run())
+        self.assertEqual(test_audio.call_count, 2)
+        self.assertEqual(test_audio.call_args_list[0].args, (70,))
+        self.assertIn("Test audio played.", view.statuses)
+        self.assertIn("Audio test failed: afplay unavailable", view.statuses)
 
     def test_configuration_rejects_bad_duration_timezone_and_audio_sources(self):
         with self.assertRaisesRegex(ValueError, "Duration"):

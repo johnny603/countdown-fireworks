@@ -216,7 +216,7 @@ class CountdownAudioCoordinationTests(unittest.TestCase):
         args = build_parser().parse_args([])
         with patch("launch.sys.stdin", TTYOutput()), patch(
             "launch.sys.stdout", TTYOutput()
-        ), patch("launch.MPVAudioPlayer"):
+        ), patch("launch.AfplayPlayer"):
             self.assertTrue(_queue_interface_enabled(args))
             audio = _build_audio_view(args)
         self.assertTrue(audio.music_enabled)
