@@ -20,7 +20,8 @@ class QueueTerminalView:
         "Queue controls (type a command and press Enter): "
         "a/add TRACK, d/remove N, m/move N M, p/pause, "
         "r/resume, n/next, l/list, s/shuffle on|off, "
-        "music on|off, settings, h/help, q/quit."
+        "music/m on|off, settings/configure/back (S or x), "
+        "?/h/help, q/quit. Backspace edits; Enter submits."
     )
 
     def __init__(

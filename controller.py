@@ -40,6 +40,7 @@ class ApplicationController:
         self.settings_callback = settings_callback
         self.settings = settings
         self._last_music_hour = 0
+        self._runtime_sound_enabled = False
 
     def run(
         self,
@@ -60,6 +61,7 @@ class ApplicationController:
                 else duration
             )
         audio_active = self.audio_view is not None and self.audio_view.active
+        self._runtime_sound_enabled = sound
         completed = False
         try:
             if self.queue_view is not None:
@@ -103,7 +105,7 @@ class ApplicationController:
                 self.view.animate(
                     event_name,
                     self.fireworks,
-                    sound=sound if not audio_active else False,
+                    sound=self._runtime_sound_enabled if not audio_active else False,
                 )
             return True
         finally:
@@ -152,6 +154,8 @@ class ApplicationController:
             if not parts:
                 return True
             action, *arguments = parts
+            if action.lower() == "s" and not arguments:
+                action = "settings"
             if (
                 action.lower() == "m"
                 and len(arguments) == 1
@@ -204,11 +208,17 @@ class ApplicationController:
                         if self.audio_view is not None:
                             self.audio_view.apply_settings(result)
                         self.settings = result
+                        self.fireworks_enabled = result.fireworks_enabled
+                        self._runtime_sound_enabled = result.sound_enabled
                         self.queue_view.message("Settings applied; countdown unchanged.")
                     elif result is False:
-                        self.queue_view.message("Settings canceled.")
+                        self.queue_view.message(
+                            "Settings canceled; countdown unchanged."
+                        )
                     else:
                         self.queue_view.message("Back to countdown.")
+                # Settings navigation is complete; do not validate it as a
+                # queue operation or continue through the remaining dispatch.
                 return True
             if action == "help":
                 self.queue_view.message(self.queue_view.INSTRUCTIONS)

@@ -24,6 +24,8 @@ class DashboardView:
     ) -> None:
         screen.erase()
         height, width = screen.getmaxyx()
+        confirmation = "Enter applies" if self.return_to_countdown else "Enter confirms"
+        exit_hint = "Q returns" if self.return_to_countdown else "Q Quit"
         rows = [
             "MIDNIGHT FIREWORKS - LAUNCH DASHBOARD",
             "",
@@ -40,7 +42,7 @@ class DashboardView:
             f"Countdown music: {settings.countdown_track or '(none)'}  [C]",
             f"Celebration music: {settings.celebration_track or '(none)'}  [G]",
             "",
-            "Regular queue (Up/Down select; </> reorder):",
+            "Regular queue (Up/Down select; </> or ,/. reorder):",
         ]
         track_count = len(settings.queue.upcoming)
         queue_rows = max(0, height - len(rows) - 5)
@@ -49,7 +51,7 @@ class DashboardView:
         if track_count:
             rows[-1] = (
                 f"Queue {first_visible + 1}-{last_visible} of {track_count} "
-                "(Up/Down select; </> reorder):"
+                "(Up/Down select; </> or ,/. reorder):"
             )
         rows.extend(
             f"{'>' if index == selected else ' '} {index + 1}. {track}"
@@ -63,7 +65,7 @@ class DashboardView:
                 "",
                 "A Add track/YouTube URL | D Delete selected | E Edit event",
                 "T Test audio | V Volume | C Countdown music | G Celebration music",
-                "Enter Preview & start | Q Quit",
+                f"Enter Preview; {confirmation} | Esc/X cancel | {exit_hint}",
                 status,
             ]
         )
@@ -73,7 +75,7 @@ class DashboardView:
         if self.return_to_countdown:
             footer = self._countdown_return_hint(width)
         else:
-            footer = "Enter Preview | Esc Cancel | Q Quit"
+            footer = "Enter Preview | Esc/X cancel changes | Q Quit"
         self._safe_addstr(
             screen, max(0, height - 1), 0, footer, max(0, width - 1)
         )
@@ -135,7 +137,11 @@ class DashboardView:
             f"Countdown music: {settings.countdown_track or '(none)'}",
             f"Celebration music: {settings.celebration_track or '(none)'}",
             "",
-            "Enter starts | Esc returns to dashboard",
+            (
+                "Enter applies | Esc back | Q/X cancel"
+                if self.return_to_countdown
+                else "Enter starts | Esc returns to dashboard"
+            ),
         ]
         for row, text in enumerate(preview[:height]):
             self._safe_addstr(screen, row, 0, text, max(0, width - 1))
@@ -157,12 +163,13 @@ class DashboardView:
 
     @staticmethod
     def _countdown_return_hint(width: int) -> str:
-        hint = "Press Esc to return to Countdown | Q to return"
+        hint = "Enter applies | Esc/X cancel | Q cancels & returns"
         if width - 1 >= len(hint):
             return hint
-        hint = "Press Esc to return to Countdown"
+        hint = "Enter applies | Esc/X cancel | Q returns"
         if width - 1 >= len(hint):
             return hint
-        if width - 1 >= len("Esc: Return to Countdown"):
-            return "Esc: Return to Countdown"
-        return "Esc: Countdown"
+        hint = "Esc/X cancel | Q return"
+        if width - 1 >= len(hint):
+            return hint
+        return "Esc/X cancel"

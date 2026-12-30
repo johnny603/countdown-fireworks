@@ -3,6 +3,7 @@
 import os
 import random
 import re
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 
@@ -118,6 +119,16 @@ def validate_track_source(value: str) -> str:
     return value
 
 
+class _TrackQueueState(NamedTuple):
+    tracks: tuple[str, ...]
+    shuffle: bool
+    upcoming: tuple[str, ...]
+    current: str | None
+    played: tuple[str, ...]
+    started: bool
+    random_state: object
+
+
 class TrackQueue:
     """Manage unique upcoming tracks independently of terminal playback."""
 
@@ -200,6 +211,28 @@ class TrackQueue:
         self.shuffle = enabled
         if enabled and self._started:
             self._rng.shuffle(self._upcoming)
+
+    def snapshot_state(self) -> _TrackQueueState:
+        """Capture queue state so an in-progress settings edit can be canceled."""
+        return _TrackQueueState(
+            tracks=tuple(self._tracks),
+            shuffle=self.shuffle,
+            upcoming=tuple(self._upcoming),
+            current=self.current,
+            played=tuple(self.played),
+            started=self._started,
+            random_state=self._rng.getstate(),
+        )
+
+    def restore_state(self, state: _TrackQueueState) -> None:
+        """Restore a prior snapshot without replacing the live queue object."""
+        self._tracks = list(state.tracks)
+        self.shuffle = state.shuffle
+        self._upcoming = list(state.upcoming)
+        self.current = state.current
+        self.played = list(state.played)
+        self._started = state.started
+        self._rng.setstate(state.random_state)
 
     def next(self) -> str | None:
         """Advance once, never repeating a track before the queue is reset."""

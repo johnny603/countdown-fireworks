@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from audio_view import AudioView, MPVAudioPlayer
+from app_config import LaunchConfiguration
 from controller import ApplicationController
 from countdown import TermdownRunner
 from queue_view import termios as terminal_termios
@@ -112,6 +113,9 @@ class MusicQueueTests(unittest.TestCase):
             "https://youtube.com/playlist?list=PL123",
             "https://youtu.be/",
             "https://youtu.be/x",
+            "https://[::1/watch?v=dQw4w9WgXcQ",
+            "https://user:pass@youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com:444/watch?v=dQw4w9WgXcQ",
         )
         for url in invalid:
             with self.subTest(url=url):
@@ -222,6 +226,8 @@ class MusicQueueTests(unittest.TestCase):
             interface.countdown_title("Event", 24),
             "S: Settings | Q: Quit",
         )
+        self.assertIn("settings/configure/back", interface.INSTRUCTIONS)
+        self.assertIn("(S or x)", interface.INSTRUCTIONS)
 
     @unittest.skipIf(terminal_termios is None, "single-key input requires POSIX")
     def test_cbreak_shortcut_dispatches_settings_without_enter(self):
@@ -254,6 +260,35 @@ class MusicQueueTests(unittest.TestCase):
             self.assertEqual(interface.poll(), "settings")
             interface.end_input()
         self.assertIn("Press S to open Settings | Q to Quit", output.getvalue())
+
+    @unittest.skipIf(terminal_termios is None, "single-key input requires POSIX")
+    def test_cbreak_uppercase_q_quits_without_enter(self):
+        class TTYInput(io.StringIO):
+            def isatty(self):
+                return True
+
+            def fileno(self):
+                return 17
+
+        input_stream = TTYInput()
+        interface = QueueTerminalView(input_stream, io.StringIO())
+        attributes = [
+            0,
+            0,
+            0,
+            terminal_termios.ICANON | terminal_termios.ECHO,
+            0,
+            0,
+            [0] * 32,
+        ]
+        with patch("queue_view.termios.tcgetattr", return_value=attributes), patch(
+            "queue_view.termios.tcsetattr"
+        ), patch("queue_view.select.select", return_value=([17], [], [])), patch(
+            "queue_view.os.read", return_value=b"Q"
+        ):
+            interface.begin_input()
+            self.assertEqual(interface.poll(), "quit")
+            interface.end_input()
 
     def test_countdown_screen_is_suspended_only_while_settings_are_open(self):
         process = Mock()
@@ -300,7 +335,15 @@ class MusicQueueTests(unittest.TestCase):
         audio.consume_download_status.return_value = None
         queue_view = QueueTerminalView(io.StringIO(), io.StringIO())
         queue_view.poll = Mock(side_effect=["settings", None])
-        settings_callback = Mock(return_value=None)
+        settings_callback = Mock(
+            return_value=LaunchConfiguration(
+                event_name="Changed",
+                duration="3h",
+                at="2099-05-21 10:00:00",
+                fireworks_enabled=False,
+                sound_enabled=True,
+            )
+        )
         controller = ApplicationController(
             runner,
             Mock(),
@@ -312,6 +355,13 @@ class MusicQueueTests(unittest.TestCase):
         self.assertFalse(controller.run(duration="10s"))
 
         runner.run_with_updates.assert_called_once()
+        self.assertEqual(runner.run_with_updates.call_args.args[0], "10s")
+        self.assertTrue(
+            runner.run_with_updates.call_args.args[1].startswith("Countdown | ")
+        )
+        audio.apply_settings.assert_called_once()
+        self.assertFalse(controller.fireworks_enabled)
+        self.assertTrue(controller._runtime_sound_enabled)
         settings_callback.assert_called_once_with()
         self.assertEqual(updates, [(4, 6), (5, 5)])
 
@@ -400,6 +450,95 @@ class MusicQueueTests(unittest.TestCase):
         self.assertTrue(controller._handle_queue_command("settings"))
         settings_callback.assert_called_once_with()
         runner.run.assert_not_called()
+
+    def test_runtime_settings_commands_and_shortcuts_do_not_fall_through(self):
+        for command in ("settings", "configure", "back", "S", "s", "x", "X"):
+            with self.subTest(command=command):
+                output = io.StringIO()
+                queue_view = QueueTerminalView(io.StringIO(), output)
+                settings_callback = Mock(return_value=None)
+                controller = ApplicationController(
+                    Mock(),
+                    Mock(),
+                    audio_view=AudioView(player=Mock()),
+                    queue_view=queue_view,
+                    settings_callback=settings_callback,
+                )
+
+                self.assertTrue(controller._handle_queue_command(command))
+
+                settings_callback.assert_called_once_with()
+                self.assertIn("Back to countdown.", output.getvalue())
+                self.assertNotIn("Invalid command", output.getvalue())
+                self.assertNotIn("Queue command failed", output.getvalue())
+
+    def test_remaining_runtime_commands_dispatch_to_their_queue_operations(self):
+        for command, expected_method in (
+            ("n", "skip_track"),
+            ("l", "display"),
+            ("s off", "set_shuffle"),
+            ("m off", "set_music_enabled"),
+        ):
+            with self.subTest(command=command):
+                audio = Mock()
+                audio.queue = TrackQueue()
+                audio.playback_status = "stopped"
+                audio.display_volume = 70
+                queue_view = QueueTerminalView(io.StringIO(), io.StringIO())
+                if expected_method == "display":
+                    queue_view.display = Mock()
+                controller = ApplicationController(
+                    Mock(),
+                    Mock(),
+                    audio_view=audio,
+                    queue_view=queue_view,
+                )
+
+                self.assertTrue(controller._handle_queue_command(command))
+
+                target = audio if expected_method != "display" else queue_view
+                getattr(target, expected_method).assert_called_once()
+
+        for command in ("h", "?"):
+            with self.subTest(command=command):
+                output = io.StringIO()
+                controller = ApplicationController(
+                    Mock(),
+                    Mock(),
+                    audio_view=Mock(),
+                    queue_view=QueueTerminalView(io.StringIO(), output),
+                )
+                self.assertTrue(controller._handle_queue_command(command))
+                self.assertIn("Queue controls", output.getvalue())
+
+    def test_settings_callback_result_is_applied_and_cancel_is_reported(self):
+        settings = LaunchConfiguration()
+        queue_view = QueueTerminalView(io.StringIO(), io.StringIO())
+        audio = Mock()
+        controller = ApplicationController(
+            Mock(),
+            Mock(),
+            audio_view=audio,
+            queue_view=queue_view,
+            settings_callback=Mock(return_value=settings),
+        )
+
+        self.assertTrue(controller._handle_queue_command("settings"))
+
+        audio.apply_settings.assert_called_once_with(settings)
+        self.assertIs(controller.settings, settings)
+        self.assertIn(
+            "Settings applied; countdown unchanged.", queue_view.output.getvalue()
+        )
+        self.assertNotIn("Invalid command", queue_view.output.getvalue())
+
+        queue_view.output.seek(0)
+        queue_view.output.truncate(0)
+        controller.settings_callback = Mock(return_value=False)
+        self.assertTrue(controller._handle_queue_command("configure"))
+        self.assertIn(
+            "Settings canceled; countdown unchanged.", queue_view.output.getvalue()
+        )
 
 
 if __name__ == "__main__":

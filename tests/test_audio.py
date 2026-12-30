@@ -1,11 +1,13 @@
 import io
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from audio_view import AudioView
+from audio_view import AfplayPlayer, AudioView
 from controller import ApplicationController
 from countdown import parse_timespec_seconds
 from launch import _build_audio_view, _queue_interface_enabled, build_parser
+from music_queue import TrackQueue
 
 
 class TTYOutput(io.StringIO):
@@ -188,6 +190,67 @@ class AudioViewTests(unittest.TestCase):
         self.assertFalse(view.fireworks_sound_enabled)
         self.assertEqual(view.volume, 25)
         self.assertEqual(view.queue.upcoming, position)
+
+    def test_unrelated_runtime_settings_preserve_paused_track_and_queue_state(self):
+        view = self.make_view(tracks=("one.ogg", "two.ogg"))
+        view.start_music()
+        self.assertTrue(view.pause_music())
+        current_track = view.current_track
+        current_queue_track = view.queue.current
+        upcoming = view.queue.upcoming
+        track_index = view.track_index
+        settings = type(
+            "RuntimeSettings",
+            (),
+            {
+                "music_enabled": True,
+                "sound_enabled": False,
+                "countdown_sound_enabled": True,
+                "fireworks_sound_enabled": True,
+                "volume": 70,
+                "music_allowed": True,
+                "queue": view.queue,
+            },
+        )()
+
+        view.apply_settings(settings)
+
+        self.assertTrue(view.paused)
+        self.assertEqual(view.current_track, current_track)
+        self.assertEqual(view.queue.current, current_queue_track)
+        self.assertEqual(view.queue.upcoming, upcoming)
+        self.assertEqual(view.track_index, track_index)
+
+    def test_applying_settings_keeps_an_unchanged_active_preload(self):
+        player = AfplayPlayer(executable="afplay")
+        queue = TrackQueue(
+            [
+                "https://youtu.be/video1",
+                "https://youtu.be/video2",
+            ]
+        )
+        view = AudioView(player, queue=queue, music_enabled=True)
+        cancel_event = threading.Event()
+        view._preload_cancel = cancel_event
+        view._preload_video_id = "video1"
+        settings = type(
+            "RuntimeSettings",
+            (),
+            {
+                "music_enabled": True,
+                "sound_enabled": False,
+                "countdown_sound_enabled": True,
+                "fireworks_sound_enabled": True,
+                "volume": 70,
+                "music_allowed": True,
+                "queue": queue,
+            },
+        )()
+
+        view.apply_settings(settings)
+
+        self.assertFalse(cancel_event.is_set())
+        self.assertIs(view._preload_cancel, cancel_event)
 
 
 class CountdownAudioCoordinationTests(unittest.TestCase):

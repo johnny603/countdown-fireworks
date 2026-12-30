@@ -62,12 +62,18 @@ class ConfigurationDashboardTests(unittest.TestCase):
     def test_dashboard_toggles_features_adjusts_volume_and_previews(self, wrapper):
         view = ScriptedDashboardView(
             keys=[
-                ord("m"),
-                ord("b"),
-                ord("s"),
-                ord("f"),
+                ord("M"),
+                ord("B"),
+                ord("S"),
+                ord("F"),
+                ord("K"),
+                ord("W"),
                 ord("v"),
                 curses.KEY_RIGHT,
+                curses.KEY_LEFT,
+                ord("-"),
+                ord("+"),
+                ord("="),
                 10,
                 10,
                 10,
@@ -79,6 +85,8 @@ class ConfigurationDashboardTests(unittest.TestCase):
         self.assertTrue(settings.sound_enabled)
         self.assertTrue(settings.shuffle_enabled)
         self.assertTrue(settings.fireworks_enabled is False)
+        self.assertFalse(settings.countdown_sound_enabled)
+        self.assertFalse(settings.fireworks_sound_enabled)
         self.assertEqual(settings.volume, 75)
         self.assertEqual(view.previews, 1)
 
@@ -89,36 +97,80 @@ class ConfigurationDashboardTests(unittest.TestCase):
                 ord("a"),
                 ord("a"),
                 curses.KEY_UP,
+                curses.KEY_DOWN,
+                curses.KEY_UP,
+                ord("."),
+                ord(","),
                 ord(">"),
+                ord("<"),
                 ord("d"),
-                ord("q"),
+                10,
+                10,
             ],
             prompts=[self.tracks[0], self.tracks[1]],
         )
         wrapper.side_effect = lambda interaction: interaction(self.screen)
         settings = LaunchConfiguration()
         controller = DashboardController(settings, view)
-        self.assertIsNone(controller.run())
+        self.assertIs(controller.run(), settings)
         self.assertEqual(settings.queue.tracks, (self.tracks[1],))
 
     @patch("dashboard_controller.curses.wrapper")
     def test_dashboard_keyboard_controls_edit_reserved_tracks(self, wrapper):
         view = ScriptedDashboardView(
-            keys=[ord("c"), ord("g"), ord("q")],
+            keys=[ord("c"), ord("g"), 10, 10],
             prompts=[self.tracks[0], self.tracks[1]],
         )
         wrapper.side_effect = lambda interaction: interaction(self.screen)
         settings = LaunchConfiguration(queue=TrackQueue(self.tracks))
         controller = DashboardController(settings, view)
-        self.assertIsNone(controller.run())
+        self.assertIs(controller.run(), settings)
         self.assertEqual(settings.countdown_track, self.tracks[0])
         self.assertEqual(settings.celebration_track, self.tracks[1])
         self.assertEqual(settings.queue.tracks, (self.tracks[2],))
 
     @patch("dashboard_controller.curses.wrapper")
     def test_runtime_dashboard_escape_returns_settings_to_countdown(self, wrapper):
+        queue = TrackQueue(self.tracks[:2])
+        current = queue.next()
+        settings = LaunchConfiguration(queue=queue)
+        view = ScriptedDashboardView(keys=[ord("m"), ord("d"), 27])
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+
+        result = DashboardController(
+            settings=settings,
+            view=view,
+            return_on_escape=True,
+        ).run()
+
+        self.assertIs(result, False)
+        self.assertFalse(settings.music_enabled)
+        self.assertIs(settings.queue, queue)
+        self.assertEqual(queue.current, current)
+        self.assertEqual(queue.played, [current])
+        self.assertEqual(queue.upcoming, (self.tracks[1],))
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_runtime_dashboard_q_and_x_cancel_without_applying(self, wrapper):
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+        for cancel_key in (ord("q"), ord("x")):
+            with self.subTest(key=cancel_key):
+                settings = LaunchConfiguration()
+                view = ScriptedDashboardView(keys=[ord("m"), cancel_key])
+                result = DashboardController(
+                    settings=settings,
+                    view=view,
+                    return_on_escape=True,
+                ).run()
+                self.assertIs(result, False)
+                self.assertFalse(settings.music_enabled)
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_runtime_dashboard_enter_applies_only_after_preview_confirmation(
+        self, wrapper
+    ):
         settings = LaunchConfiguration()
-        view = ScriptedDashboardView(keys=[27])
+        view = ScriptedDashboardView(keys=[ord("m"), 10, 10])
         wrapper.side_effect = lambda interaction: interaction(self.screen)
 
         result = DashboardController(
@@ -128,7 +180,44 @@ class ConfigurationDashboardTests(unittest.TestCase):
         ).run()
 
         self.assertIs(result, settings)
-        self.assertEqual(view.drawn, 1)
+        self.assertTrue(settings.music_enabled)
+        self.assertEqual(view.previews, 1)
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_escape_from_runtime_preview_returns_to_dashboard_before_cancel(
+        self, wrapper
+    ):
+        settings = LaunchConfiguration()
+        view = ScriptedDashboardView(keys=[ord("m"), 10, 27, 27])
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+
+        result = DashboardController(
+            settings=settings,
+            view=view,
+            return_on_escape=True,
+        ).run()
+
+        self.assertIs(result, False)
+        self.assertFalse(settings.music_enabled)
+        self.assertEqual(view.previews, 1)
+        self.assertIn("Back to configuration.", view.statuses)
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_q_and_x_from_runtime_preview_cancel_settings(self, wrapper):
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+        for cancel_key in (ord("q"), ord("x")):
+            with self.subTest(key=cancel_key):
+                settings = LaunchConfiguration()
+                view = ScriptedDashboardView(
+                    keys=[ord("m"), 10, cancel_key]
+                )
+                result = DashboardController(
+                    settings=settings,
+                    view=view,
+                    return_on_escape=True,
+                ).run()
+                self.assertIs(result, False)
+                self.assertFalse(settings.music_enabled)
 
     def test_dashboard_keeps_return_hint_visible_in_short_terminal(self):
         screen = Mock()
@@ -140,7 +229,7 @@ class ConfigurationDashboardTests(unittest.TestCase):
 
         self.assertTrue(
             any(
-                call.args[2] == "Esc: Return to Countdown"
+                call.args[2] == "Esc/X cancel | Q return"
                 for call in screen.addnstr.call_args_list
             )
         )
@@ -159,6 +248,15 @@ class ConfigurationDashboardTests(unittest.TestCase):
         self.assertEqual(test_audio.call_args_list[0].args, (70,))
         self.assertIn("Test audio played.", view.statuses)
         self.assertIn("Audio test failed: afplay unavailable", view.statuses)
+
+    @patch("dashboard_controller.curses.wrapper")
+    def test_quitting_initial_dashboard_discards_unapplied_changes(self, wrapper):
+        settings = LaunchConfiguration()
+        view = ScriptedDashboardView(keys=[ord("m"), ord("q")])
+        wrapper.side_effect = lambda interaction: interaction(self.screen)
+
+        self.assertIsNone(DashboardController(settings, view).run())
+        self.assertFalse(settings.music_enabled)
 
     def test_configuration_rejects_bad_duration_timezone_and_audio_sources(self):
         with self.assertRaisesRegex(ValueError, "Duration"):
@@ -223,7 +321,7 @@ class ConfigurationDashboardTests(unittest.TestCase):
     @patch("dashboard_controller.curses.wrapper")
     def test_dashboard_event_editor_validates_and_applies_settings(self, wrapper):
         view = ScriptedDashboardView(
-            keys=[ord("e"), ord("q")],
+            keys=[ord("e"), 10, 10],
             prompts=[
                 "Graduation",
                 "30m",
@@ -233,7 +331,7 @@ class ConfigurationDashboardTests(unittest.TestCase):
         )
         wrapper.side_effect = lambda interaction: interaction(self.screen)
         settings = LaunchConfiguration()
-        self.assertIsNone(DashboardController(settings, view).run())
+        self.assertIs(DashboardController(settings, view).run(), settings)
         self.assertEqual(settings.event_name, "Graduation")
         self.assertEqual(settings.duration, "30m")
         self.assertEqual(settings.at, "2099-05-21 10:00:00")

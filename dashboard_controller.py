@@ -6,7 +6,6 @@ from typing import Any
 
 from app_config import LaunchConfiguration
 from dashboard_view import DashboardView
-from music_queue import TrackQueue
 
 
 class DashboardController:
@@ -28,7 +27,7 @@ class DashboardController:
             set_return_hint(return_on_escape)
         self._selected = 0
 
-    def run(self) -> LaunchConfiguration | None:
+    def run(self) -> LaunchConfiguration | bool | None:
         """Run the curses dashboard; return None if the user quits."""
         try:
             return curses.wrapper(self._interact)
@@ -37,7 +36,7 @@ class DashboardController:
                 "The interactive dashboard requires a usable terminal."
             ) from exc
 
-    def _interact(self, screen: Any) -> LaunchConfiguration | None:
+    def _interact(self, screen: Any) -> LaunchConfiguration | bool | None:
         screen.keypad(True)
         self._set_cursor(0)
         snapshot = self._snapshot()
@@ -46,9 +45,9 @@ class DashboardController:
             self._clamp_selection()
             self.view.draw(screen, self.settings, self._selected, status)
             key = self.view.read_key(screen)
-            if key in (curses.KEY_UP, ord("k")):
+            if key == curses.KEY_UP:
                 self._selected = max(0, self._selected - 1)
-            elif key in (curses.KEY_DOWN, ord("j")):
+            elif key == curses.KEY_DOWN:
                 self._selected = min(
                     max(0, len(self.settings.queue.upcoming) - 1),
                     self._selected + 1,
@@ -114,18 +113,27 @@ class DashboardController:
                 )
             elif key in (10, 13, curses.KEY_ENTER):
                 settings = self._preview(screen)
-                if settings is not None:
+                if isinstance(settings, LaunchConfiguration):
                     return settings
+                if settings is False:
+                    self._restore(snapshot)
+                    return False
                 status = "Back to configuration."
             elif key in (ord("q"), ord("Q")):
-                return self.settings if self.return_on_escape else None
+                self._restore(snapshot)
+                if self.return_on_escape:
+                    return False
+                return None
             elif key == 27:
                 if self.return_on_escape:
-                    return self.settings
+                    self._restore(snapshot)
+                    return False
                 self._restore(snapshot)
                 status = "Settings changes canceled."
             elif key in (ord("x"), ord("X")):
                 self._restore(snapshot)
+                if self.return_on_escape:
+                    return False
                 status = "Settings changes canceled."
 
     def _add_track(self, screen: Any) -> str:
@@ -223,7 +231,10 @@ class DashboardController:
                 screen,
                 self.settings,
                 self._selected,
-                "Volume: Left/Right changes by 5; Enter saves; Esc cancels.",
+                (
+                    "Volume: Left/Right, -, +, or = changes by 5; "
+                    "Enter saves; Esc cancels."
+                ),
             )
             key = self.view.read_key(screen)
             if key in (curses.KEY_LEFT, ord("-")):
@@ -245,7 +256,7 @@ class DashboardController:
             return f"Audio test failed: {exc}"
         return "Test audio played."
 
-    def _preview(self, screen: Any) -> LaunchConfiguration | None:
+    def _preview(self, screen: Any) -> LaunchConfiguration | bool | None:
         try:
             self.settings.validate()
         except ValueError as exc:
@@ -256,6 +267,8 @@ class DashboardController:
         key = self.view.read_key(screen)
         if key in (10, 13, curses.KEY_ENTER):
             return self.settings
+        if self.return_on_escape and key in (ord("q"), ord("Q"), ord("x"), ord("X")):
+            return False
         return None
 
     def _clamp_selection(self) -> None:
@@ -281,9 +294,9 @@ class DashboardController:
             "music_allowed",
         )
         snapshot: dict[str, Any] = {field: getattr(self.settings, field) for field in fields}
-        snapshot["queue_tracks"] = self.settings.queue.tracks
-        snapshot["queue_shuffle"] = self.settings.queue.shuffle
-        snapshot["queue_upcoming"] = self.settings.queue.upcoming
+        queue = self.settings.queue
+        snapshot["queue"] = queue
+        snapshot["queue_state"] = queue.snapshot_state()
         return snapshot
 
     def _restore(self, snapshot: dict[str, Any]) -> None:
@@ -305,10 +318,9 @@ class DashboardController:
         )
         for field in fields:
             setattr(self.settings, field, snapshot[field])
-        self.settings.queue = TrackQueue(
-            snapshot["queue_tracks"],
-            shuffle=snapshot["queue_shuffle"],
-        )
+        queue = snapshot["queue"]
+        queue.restore_state(snapshot["queue_state"])
+        self.settings.queue = queue
         self._selected = 0
 
     @staticmethod

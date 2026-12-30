@@ -58,14 +58,15 @@ The dashboard uses single-key controls:
 | `A` | Add an existing audio file or HTTPS YouTube URL |
 | `D` | Delete the selected upcoming track |
 | `Up` / `Down` | Select a queue track |
-| `<` / `>` | Reorder the selected track |
+| `<` / `,` and `>` / `.` | Reorder the selected track |
 | `S` / `M` / `B` / `F` | Toggle shuffle, music, sound effects, or fireworks |
-| `V` | Adjust volume with Left/Right; Enter saves, Escape cancels |
+| `K` / `W` | Toggle countdown ticking or fireworks sound |
+| `V` | Adjust volume with Left/Right, `-`, `+`, or `=`; Enter saves, Escape cancels |
 | `C` / `G` | Select/clear countdown or celebration music |
 | `T` | Play the built-in macOS test sound |
 | `E` | Edit event name, duration/date-time, and timezone |
-| `Enter` | Preview settings; Enter again starts the countdown |
-| `Escape` | Return from preview or cancel the current prompt |
+| `Enter` | Preview settings; Enter again applies them and starts the countdown |
+| `Escape` / `X` | Cancel settings changes (`Escape` also returns from preview) |
 | `Q` | Quit the dashboard |
 
 The dashboard starts with a five-minute `Countdown` event, music and sound
@@ -107,15 +108,24 @@ fireworks. Music uses `afplay`; YouTube downloads and queue preloads run in the
 background. Validated audio is cached under `~/.cache/countdown-fireworks/youtube`
 (or `$XDG_CACHE_HOME/countdown-fireworks/youtube`), retained between plays, and
 pruned by age and size. Interactive queue controls report extraction, download,
-and retry status without writing from the worker threads. Terminal bells are
-only emitted to interactive terminals.
+and retry status without writing from the worker threads. Downloads are limited
+to 500 MiB per track and a five-minute overall transfer time, with a 20-second
+socket timeout and bounded retries. Terminal bells are only emitted to
+interactive terminals.
 
 When a countdown is running in an interactive terminal, queue controls accept
 line commands without pausing countdown updates. The countdown title and queue
-status show `Press S to open Settings | Q to Quit`; press `S` without Enter to
-open the existing settings dashboard. Press `Esc` there to return to the active
-countdown without resetting its target or queue. The countdown screen pauses
-writing while the dashboard is open, and elapsed time continues.
+status show `Press S to open Settings | Q to Quit`; press `S` without Enter, or
+type `settings` and press Enter, to open the existing settings dashboard. The
+runtime aliases `configure`, `back`, and `x` also open it. If single-key input
+is unavailable, type `S` and press Enter. `S` in the dashboard still toggles
+shuffle; dashboard controls are separate from runtime commands. Review changes
+on the preview screen and press Enter to apply them. From the dashboard, press
+Escape, `X`, or `Q` to cancel changes and return to the active countdown. From
+the preview, Escape returns to the dashboard and `Q`/`X` cancels. Returning does
+not restart the countdown, reset its target, or replace its queue/playback state.
+The countdown screen pauses writing while the dashboard is open, but elapsed
+time continues and downloads remain active.
 
 | Command | Shortcut | Action |
 | --- | --- | --- |
@@ -127,7 +137,12 @@ writing while the dashboard is open, and elapsed time continues.
 | `list` | `l` | Show current track, upcoming tracks, playback status, and volume |
 | `shuffle on` / `shuffle off` | `s on` / `s off` | Choose random or sequential playback |
 | `music on` / `music off` | `m on` / `m off` | Start or stop music playback |
-| `help` / `quit` | `h` / `q` | Show commands or cancel the countdown |
+| `settings` | `S` or `x` | Open runtime settings; confirm on the preview to apply |
+| `configure` / `back` | - | Alternate commands to open runtime settings |
+| `help` / `quit` | `h` / `?` / `q` | Show commands or cancel the countdown |
+
+Runtime command names are case-insensitive. Type a command and press Enter;
+Backspace edits a partially typed command.
 
 `--shuffle` starts in shuffle mode. The queue visits regular tracks without
 repeating them; new tracks can be added during playback. Celebration music is

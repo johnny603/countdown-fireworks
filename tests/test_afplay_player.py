@@ -70,6 +70,16 @@ class AfplayPlayerTests(unittest.TestCase):
         self.process.terminate.assert_called_once()
         self.process.wait.assert_called_once_with(timeout=2)
 
+    def test_shell_metacharacters_in_local_path_are_passed_as_one_argument(self):
+        path = Path(self.temporary_directory.name) / "$(not-executed); audio.wav"
+        path.touch()
+        with patch("audio_view.subprocess.Popen", return_value=self.process) as popen:
+            player = AfplayPlayer(executable="afplay")
+            player.play(str(path), 70)
+
+        self.assertEqual(popen.call_args.args[0][-1], str(path))
+        self.assertNotEqual(popen.call_args.kwargs.get("shell"), True)
+
     def test_pause_resume_suspend_and_continue_afplay_process(self):
         with patch("audio_view.subprocess.Popen", return_value=self.process):
             player = AfplayPlayer(executable="afplay")
@@ -164,6 +174,49 @@ class AfplayPlayerTests(unittest.TestCase):
             )
         self.assertIn(("Downloading", 45), progress)
         self.assertIn(("Download complete", 100), progress)
+
+    def test_download_size_limit_aborts_and_removes_temporary_files(self):
+        def oversized_download(options, _urls):
+            options["progress_hooks"][0](
+                {"status": "downloading", "downloaded_bytes": 65}
+            )
+            return 0
+
+        with patch(
+            "audio_view._load_yt_dlp",
+            return_value=self.ytdlp_module(oversized_download),
+        ):
+            player = AfplayPlayer(
+                executable="afplay", cache_directory=str(self.cache_directory)
+            )
+            player._DOWNLOAD_MAX_BYTES = 64
+            with self.assertRaisesRegex(RuntimeError, "download limit"):
+                player.prepare_youtube_audio("https://youtu.be/example")
+
+        self.assertFalse(list(self.cache_directory.glob(".example-*")))
+        self.assertFalse(list(self.cache_directory.glob("example.*")))
+
+    def test_download_overall_timeout_aborts_and_removes_temporary_files(self):
+        def slow_download(options, _urls):
+            hook = options["progress_hooks"][0]
+            hook({"status": "downloading", "downloaded_bytes": 1})
+            time.sleep(0.02)
+            hook({"status": "downloading", "downloaded_bytes": 2})
+            return 0
+
+        with patch(
+            "audio_view._load_yt_dlp",
+            return_value=self.ytdlp_module(slow_download),
+        ):
+            player = AfplayPlayer(
+                executable="afplay", cache_directory=str(self.cache_directory)
+            )
+            player._DOWNLOAD_TIMEOUT_SECONDS = 0.01
+            with self.assertRaisesRegex(RuntimeError, "overall timeout"):
+                player.prepare_youtube_audio("https://youtu.be/example")
+
+        self.assertFalse(list(self.cache_directory.glob(".example-*")))
+        self.assertFalse(list(self.cache_directory.glob("example.*")))
 
     def test_concurrent_requests_for_same_video_download_only_once(self):
         entered = threading.Event()

@@ -165,6 +165,8 @@ class AfplayPlayer:
     _DOWNLOAD_ATTEMPTS = 3
     _CACHE_MAX_BYTES = 500 * 1024 * 1024
     _CACHE_MAX_AGE = 30 * 24 * 60 * 60
+    _DOWNLOAD_MAX_BYTES = _CACHE_MAX_BYTES
+    _DOWNLOAD_TIMEOUT_SECONDS = 5 * 60
 
     def __init__(
         self, executable: str | None = None, cache_directory: str | None = None
@@ -340,9 +342,14 @@ class AfplayPlayer:
                 ) from exc
 
             last_error: Exception | None = None
+            deadline = time.monotonic() + self._DOWNLOAD_TIMEOUT_SECONDS
             for attempt in range(self._DOWNLOAD_ATTEMPTS):
                 if cancel_event is not None and cancel_event.is_set():
                     raise _DownloadCancelled()
+                if time.monotonic() >= deadline:
+                    raise self._youtube_download_error(
+                        RuntimeError("YouTube download exceeded its overall timeout.")
+                    )
                 temporary_directory = tempfile.mkdtemp(
                     prefix=f".{video_id}-", dir=self._youtube_cache_directory
                 )
@@ -357,19 +364,28 @@ class AfplayPlayer:
                         "quiet": True,
                         "no_warnings": True,
                         "socket_timeout": 20,
+                        "max_filesize": self._DOWNLOAD_MAX_BYTES,
                         "retries": 0,
                         "fragment_retries": 0,
                         "extractor_retries": 0,
                         "logger": logger,
                         "progress_hooks": [
                             lambda state: self._report_youtube_progress(
-                                state, progress, cancel_event
+                                state,
+                                progress,
+                                cancel_event,
+                                deadline,
+                                self._DOWNLOAD_MAX_BYTES,
                             )
                         ],
                     }
                     with yt_dlp.YoutubeDL(options) as downloader:
                         result = downloader.download(
                             [f"https://www.youtube.com/watch?v={video_id}"]
+                        )
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            "YouTube download exceeded its overall timeout."
                         )
                     if cancel_event is not None and cancel_event.is_set():
                         raise _DownloadCancelled()
@@ -402,6 +418,12 @@ class AfplayPlayer:
                 except _DownloadCancelled:
                     raise
                 except Exception as exc:
+                    if time.monotonic() >= deadline:
+                        raise self._youtube_download_error(
+                            RuntimeError(
+                                "YouTube download exceeded its overall timeout."
+                            )
+                        ) from exc
                     last_error = exc
                     if not self._is_transient_download_error(exc):
                         raise self._youtube_download_error(exc) from exc
@@ -425,9 +447,22 @@ class AfplayPlayer:
         state: dict[str, object],
         callback: Callable[[str, int | None], None] | None,
         cancel_event: threading.Event | None,
+        deadline: float | None = None,
+        maximum_bytes: int | None = None,
     ) -> None:
         if cancel_event is not None and cancel_event.is_set():
             raise _DownloadCancelled()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise RuntimeError("YouTube download exceeded its overall timeout.")
+        downloaded = state.get("downloaded_bytes")
+        if (
+            maximum_bytes is not None
+            and downloaded is not None
+            and int(downloaded) > maximum_bytes
+        ):
+            raise RuntimeError(
+                f"YouTube audio exceeded the {maximum_bytes}-byte download limit."
+            )
         if callback is None:
             return
         if state.get("status") == "finished":
@@ -435,7 +470,6 @@ class AfplayPlayer:
             return
         if state.get("status") != "downloading":
             return
-        downloaded = state.get("downloaded_bytes")
         total = state.get("total_bytes") or state.get("total_bytes_estimate")
         percent = (
             min(100, max(0, round(int(downloaded) * 100 / int(total))))
@@ -456,10 +490,14 @@ class AfplayPlayer:
             return None
         return None
 
-    @staticmethod
-    def _is_valid_audio_file(path: Path) -> bool:
+    @classmethod
+    def _is_valid_audio_file(cls, path: Path) -> bool:
         try:
-            if not path.is_file() or path.stat().st_size < 8:
+            if (
+                not path.is_file()
+                or path.stat().st_size < 8
+                or path.stat().st_size > cls._DOWNLOAD_MAX_BYTES
+            ):
                 return False
             with path.open("rb") as audio_file:
                 header = audio_file.read(16)
@@ -777,10 +815,11 @@ class AudioView:
             bool(getattr(settings, "fireworks_sound_enabled", True))
         )
         queue = getattr(settings, "queue", None)
-        if queue is not None and queue is not self.queue:
-            current = self.queue.current
-            self.queue = queue
-            self.queue.current = current
+        if queue is not None:
+            if queue is not self.queue:
+                current = self.queue.current
+                self.queue = queue
+                self.queue.current = current
             self._refresh_preload()
 
     def skip_track(self) -> bool:
