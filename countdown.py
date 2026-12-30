@@ -1,7 +1,42 @@
 """Countdown engine integration."""
 
+import math
+import re
 import subprocess
+import time
+from collections.abc import Callable
 from typing import Protocol
+
+
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_timespec_seconds(timespec: str) -> int | None:
+    """Parse common termdown duration forms for progress notifications."""
+    value = timespec.strip()
+    if not value:
+        return None
+    if re.fullmatch(r"\d+(?::\d{1,2}){1,2}", value):
+        parts = [int(part) for part in value.split(":")]
+        if len(parts) == 2:
+            hours, minutes, seconds = 0, *parts
+        else:
+            hours, minutes, seconds = parts
+        if minutes >= 60 or seconds >= 60:
+            return None
+        return hours * 3600 + minutes * 60 + seconds
+
+    matches = list(re.finditer(r"(\d+(?:\.\d+)?)\s*([smhd])", value, re.I))
+    if not matches:
+        return int(value) if value.isdecimal() else None
+    remainder = re.sub(r"[\d.]+\s*[smhd]", "", value, flags=re.I)
+    if remainder.strip():
+        return None
+    total = sum(
+        float(match.group(1)) * _UNIT_SECONDS[match.group(2).lower()]
+        for match in matches
+    )
+    return math.ceil(total) if total > 0 else None
 
 
 class CountdownRunner(Protocol):
@@ -36,10 +71,59 @@ class TermdownRunner:
                 "python -m pip install termdown"
             ) from exc
 
-        if result.returncode == 0:
+        return self._completed(result.returncode)
+
+    def run_with_updates(
+        self,
+        timespec: str,
+        title: str,
+        on_update: Callable[[float, int | None], None],
+    ) -> bool:
+        """Run termdown and report elapsed and estimated remaining seconds."""
+        try:
+            process = subprocess.Popen(
+                [
+                    self.executable,
+                    "--no-bell",
+                    "--title",
+                    title,
+                    timespec,
+                ]
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                "termdown was not found. Install it with: "
+                "python -m pip install termdown"
+            ) from exc
+
+        total_seconds = parse_timespec_seconds(timespec)
+        started = time.monotonic()
+        try:
+            while True:
+                return_code = process.poll()
+                elapsed = time.monotonic() - started
+                remaining = (
+                    max(0, math.ceil(total_seconds - elapsed))
+                    if total_seconds is not None
+                    else None
+                )
+                on_update(elapsed, remaining)
+                if return_code is not None:
+                    return self._completed(return_code)
+                time.sleep(0.25)
+        finally:
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+
+    @staticmethod
+    def _completed(return_code: int) -> bool:
+        if return_code == 0:
             return True
-        if result.returncode == 1:
+        if return_code == 1:
             return False
         raise RuntimeError(
-            f"termdown exited with unexpected status {result.returncode}."
+            f"termdown exited with unexpected status {return_code}."
         )

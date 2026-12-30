@@ -9,7 +9,7 @@ A lightweight, terminal-native event countdown that uses [`termdown`](https://gi
 - Schedule local times with IANA timezones and Python's `zoneinfo`.
 - Animate rockets, gravity-driven particles, fading trails, and five explosion patterns.
 - Use ANSI color when the terminal supports it; honor `NO_COLOR`.
-- Optionally ring the terminal bell when the fireworks begin.
+- Optionally play background, countdown, and celebration music, with terminal-bell effects.
 - Restore cursor visibility when the animation exits or is interrupted.
 - Keep the countdown engine and animation independent for testing.
 
@@ -31,6 +31,8 @@ python -m pip install termdown
 ```
 
 No third-party Python package is needed for the fireworks engine or tests.
+Optional music playback uses the `mpv` executable and its Unix-domain IPC support;
+the application remains usable without it.
 
 ## Usage
 
@@ -55,13 +57,26 @@ python launch.py \
 
 `--at` accepts an ISO-format datetime. If it has no UTC offset, it is interpreted in `--timezone` (UTC by default). If it includes an offset, that offset determines the instant. A nonexistent local time during a daylight-saving transition is rejected; an ambiguous time uses its first occurrence. Dates in the past are rejected.
 
-Enable the terminal bell for the beginning of the celebration:
+Enable ticking/bell effects and configure a queue of hourly background tracks:
 
 ```bash
-python launch.py --duration 10s --event "A small celebration" --sound
+python launch.py --duration 3h --event "A small celebration" \
+  --sound --music \
+  --track music/first.ogg --track music/second.ogg \
+  --countdown-music music/last-two-hours.ogg \
+  --celebration-music music/celebration.ogg \
+  --volume 65
 ```
 
-Sound is off by default and uses only the terminal bell; environments that are not interactive do not receive a bell.
+Music tracks play in queue order and advance hourly without looping when the queue
+is exhausted. At two hours remaining, the current track fades down over 30 seconds
+before the optional countdown track starts. `--sound` enables progressively
+stronger terminal-bell ticks in the final ten seconds and an event-completion
+chime. A chime file can be selected with `--chime FILE`; it plays alongside
+configured celebration music. `--mute` overrides all audio options. Music is off
+by default, requires `mpv`, and reports playback problems without interrupting
+the countdown or fireworks. Terminal bells are only emitted to interactive
+terminals.
 
 The fireworks continue until `Ctrl+C`. The previous duration shorthand (`python launch.py 10m`) and direct animation entry point (`python fireworks.py`) remain available.
 
@@ -82,6 +97,7 @@ The small set of modules follows MVC boundaries and dependency inversion without
 - **Models and business logic:** `event.py` handles event/time calculations; `firework_engine.py` contains rockets, particles, and interchangeable explosion patterns.
 - **View:** `terminal_view.py` owns terminal dimensions, color, banner, and frame rendering.
 - **Controller:** `controller.py` coordinates an injected countdown runner and view.
+- **Audio view:** `audio_view.py` owns sequential music playback, volume fades, and sound effects through an injected player; its optional `mpv` adapter uses IPC for live volume control.
 - **Countdown adapter:** `countdown.py` defines the runner interface and the `termdown` subprocess implementation.
 - **CLI:** `launch.py` parses options and wires the components.
 - **Compatibility entry point:** `fireworks.py` keeps the original direct fireworks command.
@@ -96,7 +112,7 @@ Run the standard-library unit and integration-focused tests from the repository 
 python -m unittest discover -s tests -v
 ```
 
-Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. They do not wait for a live countdown or require an interactive terminal.
+Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, audio queue rotation and exhaustion, volume fades, two-hour transitions, final countdown sounds, celebration playback, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. Audio players are mocked; tests do not wait for a live countdown or require an interactive terminal.
 
 ## Troubleshooting
 
@@ -112,6 +128,12 @@ python -m pip install termdown
 **The fireworks do not start after the countdown**
 
 The application starts fireworks only after `termdown` returns status 0. Pressing `Q` or `Ctrl+C` during the countdown cancels the celebration.
+
+**Music is unavailable**
+
+Install `mpv` and provide valid audio files with `--track`, `--countdown-music`,
+or `--celebration-music`. Music playback is optional; missing files or players
+are reported and do not stop the countdown.
 
 **A target time is rejected**
 

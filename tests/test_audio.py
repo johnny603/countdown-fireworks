@@ -1,0 +1,170 @@
+import io
+import unittest
+from unittest.mock import Mock
+
+from audio_view import AudioView
+from controller import ApplicationController
+from countdown import parse_timespec_seconds
+from launch import _build_audio_view, build_parser
+
+
+class TTYOutput(io.StringIO):
+    def isatty(self):
+        return True
+
+
+class AudioViewTests(unittest.TestCase):
+    def setUp(self):
+        self.player = Mock()
+        self.warnings = []
+
+    def make_view(self, **kwargs):
+        kwargs.setdefault("tracks", ("one.ogg", "two.ogg"))
+        return AudioView(
+            player=self.player,
+            music_enabled=True,
+            warning=self.warnings.append,
+            **kwargs,
+        )
+
+    def test_hourly_queue_advances_sequentially_and_exhausts_without_repeating(self):
+        view = self.make_view(tracks=("one.ogg", "two.ogg", "one.ogg"))
+        view.start_music()
+        view.next_hourly_track()
+        view.next_hourly_track()
+        view.next_hourly_track()
+        self.assertEqual(
+            [call.args[0] for call in self.player.play.call_args_list],
+            ["one.ogg", "two.ogg"],
+        )
+        self.assertEqual(view.track_index, 1)
+
+    def test_empty_queue_is_a_graceful_no_op(self):
+        view = self.make_view(tracks=())
+        view.start_music()
+        view.next_hourly_track()
+        self.player.play.assert_not_called()
+
+    def test_two_hour_transition_fades_background_before_countdown_track(self):
+        now = [100.0]
+        view = self.make_view(
+            countdown_track="countdown.ogg",
+            clock=lambda: now[0],
+            fade_seconds=10,
+        )
+        view.start_music()
+        view.begin_countdown_transition()
+        view.update_transition()
+        now[0] += 5
+        view.update_transition()
+        self.assertEqual(
+            [call.args[0] for call in self.player.set_volume.call_args_list],
+            [35],
+        )
+        self.assertEqual(self.player.play.call_args.args[0], "one.ogg")
+        now[0] += 5
+        view.update_transition()
+        self.assertEqual(self.player.play.call_args.args[0], "countdown.ogg")
+        self.assertEqual(self.player.play.call_args.args[1], 70)
+        self.assertEqual(
+            [call.args[0] for call in self.player.set_volume.call_args_list],
+            [35, 0],
+        )
+
+    def test_transition_without_background_starts_countdown_track_immediately(self):
+        view = self.make_view(countdown_track="countdown.ogg", tracks=())
+        view.begin_countdown_transition()
+        self.player.play.assert_called_once_with("countdown.ogg", 70)
+        view.update_transition()
+        self.player.play.assert_called_once()
+
+    def test_final_beeps_increase_and_ignore_out_of_range_or_duplicate_ticks(self):
+        output = TTYOutput()
+        view = self.make_view(output=output, sound_enabled=True)
+        for remaining in (11, 10, 10, 8, 1, 0):
+            view.final_countdown(remaining)
+        self.assertEqual(output.getvalue(), "\a\a\a\a\a\a\a\a")
+
+    def test_celebration_chime_and_music_use_independent_players(self):
+        effects = Mock()
+        view = self.make_view(
+            effect_player=effects,
+            chime="chime.wav",
+            celebration_track="celebration.ogg",
+        )
+        view.start_music()
+        view.celebrate()
+        effects.play.assert_called_once_with("chime.wav", 70)
+        self.player.play.assert_called_with("celebration.ogg", 70)
+        self.player.stop.assert_called()
+
+    def test_audio_disabled_is_a_no_op(self):
+        view = AudioView(player=self.player, tracks=("one.ogg",))
+        view.start_music()
+        view.begin_countdown_transition()
+        view.final_countdown(1)
+        view.celebrate()
+        view.stop()
+        self.player.play.assert_not_called()
+        self.player.set_volume.assert_not_called()
+
+    def test_playback_error_is_reported_without_crashing_countdown(self):
+        self.player.play.side_effect = OSError("device unavailable")
+        view = self.make_view()
+        view.start_music()
+        self.assertEqual(len(self.warnings), 1)
+        self.assertIn("device unavailable", self.warnings[0])
+
+
+class CountdownAudioCoordinationTests(unittest.TestCase):
+    def test_controller_rotates_tracks_and_starts_transition_at_two_hours(self):
+        runner = Mock()
+        runner.run.return_value = True
+        runner.run_with_updates.side_effect = (
+            lambda _timespec, _title, callback: (
+                callback(0, 8000),
+                callback(3600, 7200),
+                True,
+            )[-1]
+        )
+        audio = Mock()
+        audio.active = True
+        controller = ApplicationController(runner, Mock(), audio_view=audio)
+        controller.run(duration="3h")
+        audio.start_music.assert_called_once()
+        audio.next_hourly_track.assert_called_once()
+        audio.begin_countdown_transition.assert_called_once()
+        audio.final_countdown.assert_any_call(7200)
+        audio.celebrate.assert_called_once()
+        audio.stop.assert_called_once()
+
+    def test_duration_parser_covers_units_clock_and_invalid_values(self):
+        self.assertEqual(parse_timespec_seconds("1h 30m"), 5400)
+        self.assertEqual(parse_timespec_seconds("10:30"), 630)
+        self.assertEqual(parse_timespec_seconds("01:02:03"), 3723)
+        self.assertEqual(parse_timespec_seconds("90"), 90)
+        self.assertIsNone(parse_timespec_seconds("tomorrow"))
+
+    def test_cli_mute_overrides_sound_music_and_chime(self):
+        args = build_parser().parse_args(
+            [
+                "--duration",
+                "10s",
+                "--sound",
+                "--music",
+                "--track",
+                "background.ogg",
+                "--chime",
+                "chime.wav",
+                "--mute",
+            ]
+        )
+        audio = _build_audio_view(args)
+        self.assertFalse(audio.active)
+        self.assertFalse(audio.music_enabled)
+        self.assertFalse(audio.sound_enabled)
+        self.assertIsNone(audio.chime)
+
+
+if __name__ == "__main__":
+    unittest.main()

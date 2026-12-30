@@ -78,6 +78,24 @@ class TermdownRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "status 2"):
             TermdownRunner().run("10m", "Launch")
 
+    @patch("countdown.time.sleep")
+    @patch("countdown.time.monotonic", side_effect=[100.0, 100.0, 101.0])
+    @patch("countdown.subprocess.Popen")
+    def test_progress_runner_reports_remaining_time(
+        self, popen, monotonic, sleep
+    ):
+        process = popen.return_value
+        process.poll.side_effect = [None, 0, 0]
+        updates = []
+        completed = TermdownRunner().run_with_updates(
+            "10s", "Launch", lambda elapsed, remaining: updates.append(
+                (elapsed, remaining)
+            )
+        )
+        self.assertTrue(completed)
+        self.assertEqual(updates, [(0.0, 10), (1.0, 9)])
+        process.terminate.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
