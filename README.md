@@ -1,190 +1,147 @@
 # Countdown Fireworks
 
-A lightweight, terminal-based event countdown with animated ASCII fireworks. Built with Python and [`termdown`](https://github.com/trehn/termdown).
-
-Turn any upcoming event into a celebration. Set a target date and time, watch the countdown in your terminal, and enjoy an animated fireworks display when the timer reaches zero.
+A lightweight, terminal-native event countdown that uses [`termdown`](https://github.com/trehn/termdown) for timing and celebrates with animated ASCII fireworks.
 
 ## Features
 
-- **Any event:** Count down to birthdays, graduations, holidays, launches, deadlines, anniversaries, and more.
-- **Terminal-native:** Everything happens directly in your terminal.
-- **Animated fireworks:** Colorful ASCII particle explosions using keyboard characters.
-- **Lightweight:** Uses `termdown` for countdown timing and Python for the fireworks animation.
-- **Customizable:** Choose your event name, date, and time.
-- **No browser required:** No web server or graphical interface needed.
-
-## Preview
-
-```text
-       *           .          +
-              .        *
-    +                 o
-          *       .        +
-
-       MIDNIGHT FIREWORKS
-
-       HAPPY NEW YEAR!
-
-    Your event has arrived!
-```
-
-*Actual fireworks are animated and use ANSI terminal colors.*
+- Count down by duration or to an event's date and time.
+- Display the event name in `termdown` and in the celebration banner.
+- Schedule local times with IANA timezones and Python's `zoneinfo`.
+- Animate rockets, gravity-driven particles, fading trails, and five explosion patterns.
+- Use ANSI color when the terminal supports it; honor `NO_COLOR`.
+- Optionally ring the terminal bell when the fireworks begin.
+- Restore cursor visibility when the animation exits or is interrupted.
+- Keep the countdown engine and animation independent for testing.
 
 ## Requirements
 
-- macOS, Linux, or another compatible Unix-like terminal
-- Python 3
-- `pip`
+- Python 3.10 or later
 - `termdown`
-- A terminal with ANSI color support
+- A terminal that supports cursor movement for animation; ANSI colors are optional
 
 ## Installation
 
-### 1. Clone the repository
-
 ```bash
-git clone https://github.com/YOUR_USERNAME/midnight-fireworks.git
-
-cd midnight-fireworks
-```
-
-### 2. Create a virtual environment
-
-```bash
-python3 -m venv ~/venvs/termdown
-source ~/venvs/termdown/bin/activate
-```
-
-### 3. Install dependencies
-
-```bash
+git clone https://github.com/johnny603/countdown-fireworks.git
+cd countdown-fireworks
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install termdown
 ```
 
+No third-party Python package is needed for the fireworks engine or tests.
+
 ## Usage
 
-### Count down using a duration
+Start a duration countdown (the positional form remains supported):
 
 ```bash
-python launch.py 10m
-```
-
-This starts a 10-minute countdown.
-
-Other examples:
-
-```bash
+python launch.py --duration 10m
 python launch.py 30s
-python launch.py 2h
-python launch.py 1d
+python launch.py --duration 2h --event "Doors open"
 ```
 
-### Count down to a specific event
+With no arguments, the application counts down for five minutes.
 
-The intended date-based interface is:
+Schedule an event in a timezone:
 
 ```bash
-python launch.py --event "My Birthday" --at "2027-06-15 18:00:00"
+python launch.py \
+  --event "Graduation Day" \
+  --at "2027-05-21 10:00:00" \
+  --timezone "America/Los_Angeles"
 ```
 
-Another example:
+`--at` accepts an ISO-format datetime. If it has no UTC offset, it is interpreted in `--timezone` (UTC by default). If it includes an offset, that offset determines the instant. A nonexistent local time during a daylight-saving transition is rejected; an ambiguous time uses its first occurrence. Dates in the past are rejected.
+
+Enable the terminal bell for the beginning of the celebration:
 
 ```bash
-python launch.py --event "Graduation Day" --at "2027-05-21 10:00:00"
+python launch.py --duration 10s --event "A small celebration" --sound
 ```
 
-The countdown should calculate the remaining time from the target date and time, then launch the fireworks automatically when the event arrives.
+Sound is off by default and uses only the terminal bell; environments that are not interactive do not receive a bell.
 
-**Note:** Date-based arguments require the date/time parsing functionality in `launch.py`; the initial duration-based launcher does not implement these arguments yet.
-
-## Project Structure
-
-```text
-midnight-fireworks/
-│
-├── launch.py       # Countdown and event launcher
-├── fireworks.py    # Terminal fireworks animation
-├── README.md       # Project documentation
-└── LICENSE         # Open-source license
-```
+The fireworks continue until `Ctrl+C`. The previous duration shorthand (`python launch.py 10m`) and direct animation entry point (`python fireworks.py`) remain available.
 
 ## How It Works
 
-1. The launcher receives an event duration or target date and time.
-2. Python determines the countdown duration.
-3. `termdown` handles the terminal countdown.
-4. When the countdown completes, Python launches the fireworks engine.
-5. The fireworks engine generates animated particle explosions using terminal characters.
-6. The celebration continues until the user exits with `Ctrl + C`.
+1. `launch.py` parses the command-line options and builds an event when using `--at`.
+2. `Event` validates the timezone-aware target and calculates whole seconds remaining.
+3. `TermdownRunner` invokes `termdown` without a shell, passing the event title and remaining duration.
+4. A normal `termdown` completion (exit status 0) starts the animation. Status 1 means the countdown was interrupted or quit; other nonzero statuses are reported as errors.
+5. The terminal view displays the event banner and renders the fireworks until interrupted.
 
-## Customization
+`termdown`'s normal countdown completion returns status 0 in its current implementation; its countdown quit/interruption path exits nonzero. The integration does not treat every process exit as a completed countdown.
 
-Potential customization options include:
+## Architecture
 
-| Setting | Description |
-|---|---|
-| Event name | Display a custom event title |
-| Target date | Set the event date |
-| Target time | Set the exact event time |
-| Firework colors | Customize ANSI color combinations |
-| Particle characters | Change `*`, `+`, `o`, `x`, and `✦` |
-| Animation speed | Control explosion timing |
-| Celebration message | Customize the final message |
+The small set of modules follows MVC boundaries and dependency inversion without requiring a framework:
 
-## Performance
+- **Models and business logic:** `event.py` handles event/time calculations; `firework_engine.py` contains rockets, particles, and interchangeable explosion patterns.
+- **View:** `terminal_view.py` owns terminal dimensions, color, banner, and frame rendering.
+- **Controller:** `controller.py` coordinates an injected countdown runner and view.
+- **Countdown adapter:** `countdown.py` defines the runner interface and the `termdown` subprocess implementation.
+- **CLI:** `launch.py` parses options and wires the components.
+- **Compatibility entry point:** `fireworks.py` keeps the original direct fireworks command.
 
-The countdown and fireworks are separated into two stages:
+New explosion styles can implement `ExplosionPattern.generate_particles` and be supplied to `FireworkEngine`. The animation uses elapsed time, limits active particles, reuses its terminal-sized buffer, and redraws only changed rows after the initial frame. Its configurable frame rate defaults to 25 FPS.
 
-- During the countdown, `termdown` handles timing.
-- After the countdown, Python runs the terminal animation.
+## Testing
 
-This avoids continuously rendering fireworks while waiting for an event.
+Run the standard-library unit and integration-focused tests from the repository root:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. They do not wait for a live countdown or require an interactive terminal.
 
 ## Troubleshooting
 
-**Command not found: termdown**
+**`termdown` was not found**
 
-Activate the virtual environment:
+Activate the virtual environment and install the dependency:
 
 ```bash
-source ~/venvs/termdown/bin/activate
+source .venv/bin/activate
+python -m pip install termdown
 ```
 
-**Fireworks do not display colors**
+**The fireworks do not start after the countdown**
 
-Check whether your terminal supports ANSI escape sequences and color output.
+The application starts fireworks only after `termdown` returns status 0. Pressing `Q` or `Ctrl+C` during the countdown cancels the celebration.
 
-**Countdown ends but fireworks do not start**
+**A target time is rejected**
 
-Check that `fireworks.py` is in the same directory as `launch.py` and that the launcher invokes the fireworks function after the countdown.
+Use an ISO date/time such as `2027-05-21 10:00:00`, provide the correct IANA name with `--timezone`, and ensure the target is in the future. Local wall times skipped by daylight-saving changes are invalid.
 
-**Terminal animation looks distorted**
+**Colors are missing**
 
-Resize the terminal window and try again.
+Colors are disabled when output is not a TTY, when `NO_COLOR` is set, or when `TERM=dumb`. The animation remains readable without colors.
 
-## Future Improvements
+**The display is cramped**
 
-- [ ] Support arbitrary event dates and times.
-- [ ] Add event names to the countdown display.
-- [ ] Add rocket launch animations.
-- [ ] Implement gravity, velocity, and particle fading.
-- [ ] Add multiple firework explosion patterns.
-- [ ] Add a final ASCII celebration banner.
-- [ ] Support configurable sound effects.
-- [ ] Add timezone configuration.
-- [ ] Add unit tests for countdown calculations.
-- [ ] Optimize terminal rendering.
+Resize the terminal; the renderer respects the reported terminal dimensions.
 
 ## Contributing
 
-Contributions, suggestions, and improvements are welcome.
-
-1. Fork the repository.
-2. Create a feature branch.
-3. Commit your changes.
-4. Open a pull request.
+Contributions and suggestions are welcome. Keep the application terminal-native, preserve `termdown` as the countdown engine, and add tests for behavior changes. Run the test command above before opening a pull request.
 
 ## License
 
-This project is open source. See `LICENSE` for details.
+This checkout does not contain a `LICENSE` file, so redistribution and licensing terms have not been specified.
+
+## Future Improvements
+
+- [x] Support arbitrary event dates and times.
+- [x] Add event names to the countdown display.
+- [x] Add rocket launch animations.
+- [x] Implement gravity, velocity, and particle fading.
+- [x] Add multiple firework explosion patterns.
+- [x] Add a final ASCII celebration banner.
+- [x] Support configurable sound effects.
+- [x] Add timezone configuration.
+- [x] Add unit tests for countdown calculations.
+- [x] Optimize terminal rendering.
