@@ -49,9 +49,16 @@ installation, use the `countdown-fireworks` command or `python launch.py`.
 
 This project provides homebrew support, the intended installation will be:
 
+
+
 ```bash
 brew tap johnny603/homebrew-tap
 brew install countdown-fireworks
+```
+
+See:
+```
+https://github.com/johnny603/homebrew-tap
 ```
 
 The formula should install the package in a Homebrew-managed virtual
