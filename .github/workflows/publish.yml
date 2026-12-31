@@ -1,4 +1,3 @@
-
 name: Publish to PyPI
 
 on:
@@ -44,6 +43,7 @@ jobs:
       url: https://pypi.org/p/countdown-fireworks
     permissions:
       id-token: write
+      attestations: write
 
     steps:
       - name: Download distributions
