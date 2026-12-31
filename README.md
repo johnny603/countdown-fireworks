@@ -318,16 +318,3 @@ behavior changes. Run the test command above before opening a pull request.
 ## License
 
 This project is distributed under the MIT License; see [LICENSE](LICENSE).
-
-## Future Improvements
-
-- [x] Support arbitrary event dates and times.
-- [x] Add event names to the countdown display.
-- [x] Add rocket launch animations.
-- [x] Implement gravity, velocity, and particle fading.
-- [x] Add multiple firework explosion patterns.
-- [x] Add a final ASCII celebration banner.
-- [x] Support configurable sound effects.
-- [x] Add timezone configuration.
-- [x] Add unit tests for countdown calculations.
-- [x] Optimize terminal rendering.
