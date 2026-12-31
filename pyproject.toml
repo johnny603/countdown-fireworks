@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "countdown-fireworks"
-version = "0.1.1"
+version = "1.0.0"
 description = "A lightweight terminal-native event countdown with animated ASCII fireworks."
 readme = "README.md"
 requires-python = ">=3.10"
