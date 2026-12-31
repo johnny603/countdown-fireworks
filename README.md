@@ -45,7 +45,7 @@ local audio playback uses macOS's built-in `afplay`. On unsupported platforms,
 countdowns and fireworks remain available without music playback. After
 installation, use the `countdown-fireworks` command or `python launch.py`.
 
-### Homebrew (planned)
+### Homebrew
 
 Homebrew support is planned, but is not available until a formula is added to
 the tap. Once that formula exists, the intended installation will be:
