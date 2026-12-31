@@ -1,0 +1,70 @@
+
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "countdown-fireworks"
+version = "0.1.0"
+description = "A lightweight terminal-native event countdown with animated ASCII fireworks."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Johnny Santamaria" }
+]
+keywords = [
+    "countdown",
+    "terminal",
+    "fireworks",
+    "ascii-art",
+    "event-timer",
+    "cli"
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment",
+    "Topic :: Utilities"
+]
+dependencies = [
+    "termdown"
+]
+
+[project.optional-dependencies]
+youtube = ["yt-dlp"]
+dev = ["build", "twine"]
+
+[project.scripts]
+countdown-fireworks = "launch:main"
+
+[project.urls]
+Homepage = "https://github.com/johnny603/countdown-fireworks"
+Repository = "https://github.com/johnny603/countdown-fireworks"
+Issues = "https://github.com/johnny603/countdown-fireworks/issues"
+
+[tool.setuptools]
+py-modules = [
+    "app_config",
+    "audio_view",
+    "controller",
+    "countdown",
+    "dashboard_controller",
+    "dashboard_view",
+    "event",
+    "firework_engine",
+    "fireworks",
+    "launch",
+    "music_queue",
+    "queue_view",
+    "terminal_view"
+]
