@@ -176,6 +176,11 @@ class TrackQueue:
         self.played = []
         self._started = False
 
+    def rewind_to_start(self) -> None:
+        """Restore the playlist's original order and reset playback state."""
+        self.reset()
+        # Shuffle mode reshuffles the restored order on the next advance.
+
     def add(self, track: str) -> int:
         """Validate and enqueue a track, returning its 1-based queue position."""
         validate_track_source(track)

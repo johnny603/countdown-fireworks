@@ -84,6 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="shuffle regular queued tracks without repeating them",
     )
     parser.add_argument(
+        "--loop-playlist",
+        action="store_true",
+        help="restart the regular queue after the last track",
+    )
+    parser.add_argument(
         "--no-queue-interface",
         action="store_true",
         help="disable interactive queue commands (enabled automatically in a TTY)",
@@ -170,6 +175,7 @@ def _configuration_from_args(
             )
         ),
         shuffle_enabled=args.shuffle,
+        playlist_loop=args.loop_playlist,
         fireworks_enabled=not args.no_fireworks,
         volume=args.volume,
         queue=TrackQueue(args.track, shuffle=args.shuffle),
@@ -202,6 +208,7 @@ def _run_configuration(
         else None,
         fireworks_enabled=settings.fireworks_enabled,
         settings=settings,
+        playlist_loop=settings.playlist_loop,
         settings_callback=(
             lambda current: DashboardController(
                 settings=current,

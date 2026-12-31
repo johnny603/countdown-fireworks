@@ -23,7 +23,7 @@ class QueueTerminalView:
         "Queue controls (type a command and press Enter): "
         "a/add TRACK, d/remove N, m/move N M, p/pause, "
         "r/resume, n/next, l/list, s/shuffle on|off, "
-        "music/m on|off, settings/configure/back (S or x), "
+        "L/loop on|off, music/m on|off, settings/configure/back (S or x), "
         "?/h/help, q/quit. Backspace edits; Enter submits."
     )
 

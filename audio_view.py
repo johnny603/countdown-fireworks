@@ -671,6 +671,7 @@ class AudioView:
         self.chime = chime
         self.music_enabled = music_enabled
         self.music_allowed = music_allowed
+        self.playlist_loop = False
         self.sound_enabled = sound_enabled
         self.volume = volume
         self.output = output
@@ -760,6 +761,9 @@ class AudioView:
         self.queue.set_shuffle(enabled)
         self._refresh_preload()
 
+    def set_playlist_loop(self, enabled: bool) -> None:
+        self.playlist_loop = enabled
+
     def set_music_enabled(self, enabled: bool) -> bool:
         """Enable or stop music while respecting an explicit mute setting."""
         if enabled and not self.music_allowed:
@@ -800,6 +804,9 @@ class AudioView:
 
     def apply_settings(self, settings: object) -> None:
         """Apply runtime configuration without replacing the countdown or queue."""
+        self.set_playlist_loop(
+            bool(getattr(settings, "playlist_loop", self.playlist_loop))
+        )
         music_allowed = getattr(settings, "music_allowed", True)
         self.music_allowed = music_allowed
         music_enabled = bool(getattr(settings, "music_enabled", False))
@@ -1241,6 +1248,9 @@ class AudioView:
 
     def _play_next_track(self) -> bool:
         track = self.queue.next()
+        if track is None and self.playlist_loop and self.queue.tracks:
+            self.queue.rewind_to_start()
+            track = self.queue.next()
         if track is None:
             self._stop_music()
             return False

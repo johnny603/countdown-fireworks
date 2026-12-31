@@ -69,6 +69,7 @@ class LaunchConfiguration:
     fireworks_sound_enabled: bool = True
     music_enabled: bool = False
     shuffle_enabled: bool = False
+    playlist_loop: bool = False
     fireworks_enabled: bool = True
     volume: int = 70
     queue: TrackQueue = field(default_factory=TrackQueue)

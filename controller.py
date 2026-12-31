@@ -30,6 +30,7 @@ class ApplicationController:
         fireworks_enabled: bool = True,
         settings_callback: Callable[[LaunchConfiguration], LaunchConfiguration | bool | None] | None = None,
         settings: LaunchConfiguration | None = None,
+        playlist_loop: bool = False,
     ) -> None:
         self.countdown_runner = countdown_runner
         self.view = view
@@ -40,6 +41,7 @@ class ApplicationController:
         self.fireworks_enabled = fireworks_enabled
         self.settings_callback = settings_callback
         self.settings = settings
+        self.playlist_loop = playlist_loop
         self._last_music_hour = 0
         self._runtime_sound_enabled = False
         self._last_fireworks_refresh = 0.0
@@ -70,6 +72,11 @@ class ApplicationController:
                 self.queue_view.begin_input()
             if audio_active:
                 self._last_music_hour = 0
+                set_playlist_loop = getattr(
+                    self.audio_view, "set_playlist_loop", None
+                )
+                if callable(set_playlist_loop):
+                    set_playlist_loop(self.playlist_loop)
                 self.audio_view.start_music()
             if self.queue_view is not None and self.audio_view is not None:
                 self.queue_view.show(
@@ -187,6 +194,8 @@ class ApplicationController:
             if not parts:
                 return True
             action, *arguments = parts
+            if action == "L":
+                action = "loop"
             if action.lower() == "s" and not arguments:
                 action = "settings"
             if (
@@ -243,6 +252,9 @@ class ApplicationController:
                         self.settings = result
                         self.fireworks_enabled = result.fireworks_enabled
                         self._runtime_sound_enabled = result.sound_enabled
+                        self.playlist_loop = bool(
+                            getattr(result, "playlist_loop", self.playlist_loop)
+                        )
                         self.queue_view.message("Settings applied; countdown unchanged.")
                     elif result is False:
                         self.queue_view.message(
@@ -290,6 +302,13 @@ class ApplicationController:
                     raise ValueError("Use 'shuffle on' or 'shuffle off'.")
                 audio.set_shuffle(mode == "on")
                 self.queue_view.message(f"Shuffle {mode}.")
+            elif action == "loop" and len(arguments) == 1:
+                mode = arguments[0].lower()
+                if mode not in {"on", "off"}:
+                    raise ValueError("Use 'loop on' or 'loop off'.")
+                self.playlist_loop = mode == "on"
+                audio.set_playlist_loop(self.playlist_loop)
+                self.queue_view.message(f"Playlist loop {mode}.")
             elif action == "music" and len(arguments) == 1:
                 mode = arguments[0].lower()
                 if mode not in {"on", "off"}:

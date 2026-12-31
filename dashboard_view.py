@@ -42,6 +42,7 @@ class DashboardView:
             f"Fireworks sound: {'ON' if settings.fireworks_sound_enabled else 'OFF'}  [W]",
             f"Music: {'ON' if settings.music_enabled else 'OFF'}  [M]",
             f"Shuffle: {'ON' if settings.shuffle_enabled else 'OFF'}  [S]",
+            f"Playlist loop: {'ON' if settings.playlist_loop else 'OFF'}  [L]",
             f"Fireworks: {'ON' if settings.fireworks_enabled else 'OFF'}  [F]",
             f"Volume: {settings.volume}%  [V]",
             f"Countdown music: {settings.countdown_track or '(none)'}  [C]",
@@ -69,7 +70,8 @@ class DashboardView:
             [
                 "",
                 "A Add track/YouTube URL | D Delete selected | E Edit event",
-                "T Test audio | V Volume | C Countdown music | G Celebration music",
+                "T Test audio | V Volume | L Playlist loop",
+                "C Countdown music | G Celebration music",
                 f"Enter Preview; {confirmation} | Esc/X cancel | {exit_hint}",
                 status,
             ]
@@ -141,6 +143,7 @@ class DashboardView:
             f"Fireworks sound: {'ON' if settings.fireworks_sound_enabled else 'OFF'}",
             f"Music: {'ON' if settings.music_enabled else 'OFF'}",
             f"Shuffle: {'ON' if settings.shuffle_enabled else 'OFF'}",
+            f"Playlist loop: {'ON' if settings.playlist_loop else 'OFF'}",
             f"Fireworks: {'ON' if settings.fireworks_enabled else 'OFF'}",
             f"Volume: {settings.volume}%",
             f"Regular tracks: {len(settings.queue.upcoming)}",

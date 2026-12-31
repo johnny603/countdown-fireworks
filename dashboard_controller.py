@@ -65,6 +65,12 @@ class DashboardController:
                 self.settings.shuffle_enabled = not self.settings.shuffle_enabled
                 self.settings.queue.set_shuffle(self.settings.shuffle_enabled)
                 status = f"Shuffle {'ON' if self.settings.shuffle_enabled else 'OFF'}."
+            elif key in (ord("l"), ord("L")):
+                self.settings.playlist_loop = not self.settings.playlist_loop
+                status = (
+                    f"Playlist loop "
+                    f"{'ON' if self.settings.playlist_loop else 'OFF'}."
+                )
             elif key in (ord("m"), ord("M")):
                 self.settings.music_enabled = not self.settings.music_enabled
                 status = f"Music {'ON' if self.settings.music_enabled else 'OFF'}."
@@ -300,6 +306,7 @@ class DashboardController:
             "fireworks_sound_enabled",
             "music_enabled",
             "shuffle_enabled",
+            "playlist_loop",
             "fireworks_enabled",
             "volume",
             "countdown_track",
@@ -323,6 +330,7 @@ class DashboardController:
             "fireworks_sound_enabled",
             "music_enabled",
             "shuffle_enabled",
+            "playlist_loop",
             "fireworks_enabled",
             "volume",
             "countdown_track",
