@@ -51,7 +51,7 @@ Homebrew support is planned, but is not available until a formula is added to
 the tap. Once that formula exists, the intended installation will be:
 
 ```bash
-brew tap johnny603/tap
+brew tap johnny603/homebrew-tap
 brew install countdown-fireworks
 ```
 
