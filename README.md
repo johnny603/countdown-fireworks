@@ -47,8 +47,7 @@ installation, use the `countdown-fireworks` command or `python launch.py`.
 
 ### Homebrew
 
-Homebrew support is planned, but is not available until a formula is added to
-the tap. Once that formula exists, the intended installation will be:
+This project provides homebrew support, the intended installation will be:
 
 ```bash
 brew tap johnny603/homebrew-tap
