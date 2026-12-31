@@ -50,7 +50,7 @@ class Event:
         return cls(name=name, target=target)
 
     def remaining_seconds(self, now: datetime) -> int:
-        """Return whole seconds remaining, rounding up for termdown."""
+        """Return whole seconds remaining, rounding up for the countdown."""
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("Current time must include a timezone.")
         remaining = (

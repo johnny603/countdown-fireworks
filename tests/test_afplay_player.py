@@ -307,7 +307,7 @@ class AfplayPlayerTests(unittest.TestCase):
             self.assertTrue(progress_reported.is_set())
             self.assertEqual(
                 audio.consume_download_status(),
-                "Downloading track 1/1 — 45%",
+                "Downloading 1/1 example — 45%",
             )
             self.assertEqual(audio.playback_status, "waiting")
             audio.check_playback()
@@ -316,6 +316,37 @@ class AfplayPlayerTests(unittest.TestCase):
             self.assertTrue(self._wait_until(lambda: popen.called))
             audio.stop()
             self.assertTrue(self._wait_until(lambda: not audio._youtube_workers))
+            self.assertEqual(
+                audio.consume_download_status(),
+                "Download complete: example",
+            )
+
+    def test_background_download_failure_reports_track_and_stops_waiting(self):
+        warnings = []
+        player = AfplayPlayer(
+            executable="afplay", cache_directory=str(self.cache_directory)
+        )
+        audio = AudioView(
+            player,
+            tracks=("https://youtu.be/example",),
+            music_enabled=True,
+            warning=warnings.append,
+        )
+        with patch.object(
+            player,
+            "prepare_youtube_audio",
+            side_effect=RuntimeError("network unavailable"),
+        ):
+            audio.start_music()
+            self.assertTrue(self._wait_until(lambda: not audio._youtube_workers))
+
+        self.assertEqual(
+            audio.consume_download_status(), "Download failed: example"
+        )
+        self.assertEqual(audio.playback_status, "stopped")
+        audio.check_playback()
+        self.assertIn("network unavailable", warnings[0])
+        audio.stop()
 
     def test_next_youtube_track_preloads_and_starts_from_cache(self):
         cache_ready = threading.Event()

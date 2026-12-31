@@ -1,11 +1,11 @@
 # Countdown Fireworks
 
-A lightweight, terminal-native event countdown that uses [`termdown`](https://github.com/trehn/termdown) for timing and celebrates with animated ASCII fireworks.
+A lightweight, terminal-native event countdown that celebrates with animated ASCII fireworks.
 
 ## Features
 
 - Count down by duration or to an event's date and time.
-- Display the event name in `termdown` and in the celebration banner.
+- Display the event name during the countdown and in the celebration banner.
 - Schedule local times with IANA timezones and Python's `zoneinfo`.
 - Animate rockets, gravity-driven particles, fading trails, and five explosion patterns.
 - Use ANSI color when the terminal supports it; honor `NO_COLOR`.
@@ -17,7 +17,6 @@ A lightweight, terminal-native event countdown that uses [`termdown`](https://gi
 ## Requirements
 
 - Python 3.10 or later
-- `termdown` (installed as a required Python dependency)
 - macOS built-in `afplay` for music; YouTube playback also needs optional `yt-dlp`
 - A terminal that supports cursor movement for animation; ANSI colors are optional
 
@@ -40,9 +39,10 @@ To enable YouTube audio, install the optional extra in the same environment:
 python -m pip install '.[youtube]'
 ```
 
-`termdown` is the countdown engine. `yt-dlp` is only used for YouTube audio;
-local audio playback uses macOS's built-in `afplay`. On unsupported platforms,
-countdowns and fireworks remain available without music playback. After
+The built-in countdown runner publishes timing updates to the terminal renderer.
+`yt-dlp` is only used for YouTube audio; local audio playback uses macOS's
+built-in `afplay`. On unsupported platforms, countdowns and fireworks remain
+available without music playback. After
 installation, use the `countdown-fireworks` command or `python launch.py`.
 
 ### Homebrew
@@ -55,14 +55,9 @@ brew tap johnny603/homebrew-tap
 brew install countdown-fireworks
 ```
 
-The formula should install the package and its required Python dependencies in
-a Homebrew-managed virtual environment. For `termdown` 2.0.1, declare formula
-resources for `termdown` and its dependency tree: `art`, `pillow`,
-`python-dateutil`, and `python-dateutil`'s current transitive dependency
-`tzdata`. Pin each resource and use verified upstream checksums rather than
-resolving packages during installation. Refresh this resource list if the
-formula selects different dependency versions.
-`yt-dlp` is optional and should not be required by the base formula.
+The formula should install the package in a Homebrew-managed virtual
+environment. `yt-dlp` is optional and should not be required by the base
+formula.
 
 ## Usage
 
@@ -141,18 +136,19 @@ socket timeout and bounded retries. Terminal bells are only emitted to
 interactive terminals.
 
 When a countdown is running in an interactive terminal, queue controls accept
-line commands without pausing countdown updates. The countdown title and queue
-status show `Press S to open Settings | Q to Quit`; press `S` without Enter, or
-type `settings` and press Enter, to open the existing settings dashboard. The
-runtime aliases `configure`, `back`, and `x` also open it. If single-key input
-is unavailable, type `S` and press Enter. `S` in the dashboard still toggles
-shuffle; dashboard controls are separate from runtime commands. Review changes
-on the preview screen and press Enter to apply them. From the dashboard, press
-Escape, `X`, or `Q` to cancel changes and return to the active countdown. From
-the preview, Escape returns to the dashboard and `Q`/`X` cancels. Returning does
-not restart the countdown, reset its target, or replace its queue/playback state.
-The countdown screen pauses writing while the dashboard is open, but elapsed
-time continues and downloads remain active.
+line commands without pausing countdown updates. The compact queue panel stays
+in the top-right corner during the countdown and fireworks, and download
+progress is sampled by the renderer at up to 10 frames per second. Press `S`
+without Enter, or type `settings` and press Enter, to open the existing settings
+dashboard. The runtime aliases `configure`, `back`, and `x` also open it. If
+single-key input is unavailable, type `S` and press Enter. `S` in the dashboard
+still toggles shuffle; dashboard controls are separate from runtime commands.
+Review changes on the preview screen and press Enter to apply them. From the
+dashboard, press Escape, `X`, or `Q` to cancel changes and return to the active
+countdown. From the preview, Escape returns to the dashboard and `Q`/`X`
+cancels. Returning does not restart the countdown, reset its target, or replace
+its queue/playback state. The countdown screen pauses writing while the
+dashboard is open, but elapsed time continues and downloads remain active.
 
 | Command | Shortcut | Action |
 | --- | --- | --- |
@@ -214,23 +210,34 @@ The fireworks continue until `Ctrl+C`. The previous duration shorthand (`python 
 
 1. `launch.py` parses the command-line options and builds an event when using `--at`.
 2. `Event` validates the timezone-aware target and calculates whole seconds remaining.
-3. `TermdownRunner` invokes `termdown` without a shell, passing the event title and remaining duration.
-4. A normal `termdown` completion (exit status 0) starts the animation. Status 1 means the countdown was interrupted or quit; other nonzero statuses are reported as errors.
+3. `CountdownTimer` publishes elapsed and remaining-time updates without
+   writing to the terminal.
+4. `ApplicationController` routes countdown and queue state updates through
+   the shared terminal view.
 5. The terminal view displays the event banner and renders the fireworks until interrupted.
-
-`termdown`'s normal countdown completion returns status 0 in its current implementation; its countdown quit/interruption path exits nonzero. The integration does not treat every process exit as a completed countdown.
 
 ## Architecture
 
-The small set of modules follows MVC boundaries and dependency inversion without requiring a framework:
+The small set of modules follows MVC boundaries and dependency inversion
+without requiring a framework:
 
-- **Models and business logic:** `event.py` handles event/time calculations; `firework_engine.py` contains rockets, particles, and interchangeable explosion patterns.
-- **View:** `terminal_view.py` owns terminal dimensions, color, banner, and frame rendering.
+- **Models and business logic:** `event.py` handles event/time calculations;
+  `firework_engine.py` contains rockets, particles, and interchangeable
+  explosion patterns.
+- **View:** `terminal_view.py` is the single owner of terminal dimensions,
+  color, countdown frames, the music queue panel, and fireworks rendering.
 - **Controller:** `controller.py` coordinates an injected countdown runner and view.
-- **Audio view:** `audio_view.py` coordinates sequential or shuffled playback, transitions, and sound effects through an injected player; `AfplayPlayer` uses built-in macOS playback and yt-dlp for YouTube audio.
-- **Queue model and view:** `music_queue.py` owns regular-track ordering, shuffle, and source validation; `queue_view.py` presents status and reads line-oriented commands without blocking countdown progress.
-- **Launch configuration:** `app_config.py` validates dashboard and CLI settings; `dashboard_controller.py` handles setting changes and `dashboard_view.py` renders the interactive terminal dashboard.
-- **Countdown adapter:** `countdown.py` defines the runner interface and the `termdown` subprocess implementation.
+- **Audio view:** `audio_view.py` coordinates sequential or shuffled playback,
+  transitions, and sound effects through an injected player; `AfplayPlayer`
+  uses built-in macOS playback and yt-dlp for YouTube audio.
+- **Queue model and controls:** `music_queue.py` owns regular-track ordering,
+  shuffle, and source validation; `queue_view.py` formats the panel state and
+  reads line-oriented commands without writing directly to the terminal.
+- **Launch configuration:** `app_config.py` validates dashboard and CLI
+  settings; `dashboard_controller.py` handles setting changes and
+  `dashboard_view.py` renders the interactive terminal dashboard.
+- **Countdown adapter:** `countdown.py` defines the runner interface and
+  provides non-blocking timing updates.
 - **CLI:** `launch.py` parses options and wires the components.
 - **Compatibility entry point:** `fireworks.py` keeps the original direct fireworks command.
 
@@ -244,22 +251,21 @@ Run the standard-library unit and integration-focused tests from the repository 
 python -m unittest discover -s tests -v
 ```
 
-Tests cover event validation, timezone and daylight-saving behavior, countdown duration calculations, subprocess exit handling, audio queue rotation and exhaustion, mocked afplay/yt-dlp playback and background downloads, caching, progress, retries, preloading, pause/resume and process cleanup, volume transitions, final countdown sounds, celebration playback, orchestration, particle physics, rocket trajectories, patterns, rendering bounds, and color fallback. Tests do not wait for a live countdown, download YouTube media, or require audio hardware or an interactive terminal.
+Tests cover event validation, timezone and daylight-saving behavior, countdown
+duration calculations and update cadence, queue-panel rendering and truncation,
+mocked afplay/yt-dlp playback and background downloads, caching, progress,
+retries, preloading, pause/resume and process cleanup, volume transitions,
+final countdown sounds, celebration playback, orchestration, particle physics,
+rocket trajectories, patterns, rendering bounds, and color fallback. Tests do
+not wait for a live countdown, download YouTube media, or require audio hardware
+or an interactive terminal.
 
 ## Troubleshooting
 
-**`termdown` was not found**
-
-Activate the virtual environment and install the dependency:
-
-```bash
-source .venv/bin/activate
-python -m pip install termdown
-```
-
 **The fireworks do not start after the countdown**
 
-The application starts fireworks only after `termdown` returns status 0. Pressing `Q` or `Ctrl+C` during the countdown cancels the celebration.
+The application starts fireworks only after its countdown completes. Pressing
+`Q` or `Ctrl+C` during the countdown cancels the celebration.
 
 **Music is unavailable**
 
@@ -304,7 +310,9 @@ Resize the terminal; the renderer respects the reported terminal dimensions.
 
 ## Contributing
 
-Contributions and suggestions are welcome. Keep the application terminal-native, preserve `termdown` as the countdown engine, and add tests for behavior changes. Run the test command above before opening a pull request.
+Contributions and suggestions are welcome. Keep the application terminal-native,
+preserve `TerminalView` as the single terminal rendering owner, and add tests for
+behavior changes. Run the test command above before opening a pull request.
 
 ## License
 

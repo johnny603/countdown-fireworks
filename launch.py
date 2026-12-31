@@ -2,11 +2,12 @@
 
 import argparse
 import sys
+from collections.abc import Callable
 
 from audio_view import AfplayPlayer, AudioView
 from app_config import LaunchConfiguration
 from controller import ApplicationController
-from countdown import TermdownRunner
+from countdown import CountdownTimer
 from event import Event
 from dashboard_controller import DashboardController
 from music_queue import TrackQueue
@@ -21,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     countdown = parser.add_mutually_exclusive_group()
     countdown.add_argument(
         "--duration",
-        help="termdown duration, for example 10m, 30s, or 2h",
+        help="countdown duration, for example 10m, 30s, or 2h",
     )
     countdown.add_argument(
         "--at",
@@ -178,14 +179,20 @@ def _run_configuration(
 ) -> int:
     event = settings.validate()
     sound_enabled = settings.sound_enabled
+    terminal_view = TerminalView()
     audio = _build_configured_audio_view(
-        settings, queue_interface=queue_interface, chime=chime
+        settings,
+        queue_interface=queue_interface,
+        chime=chime,
+        warning=terminal_view.set_status_message,
     )
     controller = ApplicationController(
-        countdown_runner=TermdownRunner(),
-        view=TerminalView(),
+        countdown_runner=CountdownTimer(),
+        view=terminal_view,
         audio_view=audio,
-        queue_view=QueueTerminalView() if queue_interface else None,
+        queue_view=QueueTerminalView(renderer=terminal_view)
+        if queue_interface
+        else None,
         fireworks_enabled=settings.fireworks_enabled,
         settings=settings,
         settings_callback=(
@@ -214,6 +221,7 @@ def _build_configured_audio_view(
     settings: LaunchConfiguration,
     queue_interface: bool,
     chime: str | None,
+    warning: Callable[[str], None] | None = None,
 ) -> AudioView:
     music_enabled = settings.music_enabled
     sound_enabled = settings.sound_enabled
@@ -251,6 +259,7 @@ def _build_configured_audio_view(
         sound_enabled=sound_enabled,
         volume=settings.volume,
         music_allowed=settings.music_allowed,
+        warning=warning,
     )
 
 

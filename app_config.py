@@ -54,7 +54,7 @@ class LaunchConfiguration:
         seconds = parse_timespec_seconds(self.duration)
         if seconds is None or seconds <= 0:
             raise ValueError(
-                "Duration must be a positive termdown time, such as 10m or 1h."
+                "Duration must be a positive countdown time, such as 10m or 1h."
             )
         return None
 

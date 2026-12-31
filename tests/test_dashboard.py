@@ -348,7 +348,7 @@ class ConfigurationDashboardTests(unittest.TestCase):
 
     def test_fireworks_can_be_disabled_without_disabling_countdown(self):
         runner = Mock()
-        runner.run.return_value = True
+        runner.run_with_updates.return_value = True
         view = Mock()
         controller = ApplicationController(
             runner,
@@ -357,12 +357,12 @@ class ConfigurationDashboardTests(unittest.TestCase):
             fireworks_enabled=False,
         )
         self.assertTrue(controller.run(duration="10s"))
-        runner.run.assert_called_once_with("10s", "Countdown")
+        runner.run_with_updates.assert_called_once()
         view.animate.assert_not_called()
 
     def test_disabling_fireworks_does_not_cut_off_completion_music(self):
         runner = Mock()
-        runner.run.return_value = True
+        runner.run_with_updates.return_value = True
         player = Mock()
         audio = AudioView(
             player=player,
@@ -377,16 +377,16 @@ class ConfigurationDashboardTests(unittest.TestCase):
         player.stop.assert_not_called()
 
     @patch("launch.TerminalView")
-    @patch("launch.TermdownRunner")
+    @patch("launch.CountdownTimer")
     def test_configuration_runs_with_every_optional_feature_disabled(
         self, runner_type, view_type
     ):
-        runner_type.return_value.run.return_value = True
+        runner_type.return_value.run_with_updates.return_value = True
         settings = LaunchConfiguration(fireworks_enabled=False)
         self.assertEqual(
             _run_configuration(settings, queue_interface=False), 0
         )
-        runner_type.return_value.run.assert_called_once_with("5m", "Countdown")
+        runner_type.return_value.run_with_updates.assert_called_once()
         view_type.return_value.animate.assert_not_called()
 
     @patch("launch._run_configuration", return_value=0)

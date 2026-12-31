@@ -1029,7 +1029,9 @@ class AudioView:
             prepared = self.player.prepare_youtube_audio(
                 path,
                 progress=lambda stage, percent: (
-                    self._report_track_progress(stage, percent, position, total)
+                    self._report_track_progress(
+                        stage, percent, position, total, path
+                    )
                     if not cancel_event.is_set()
                     else None
                 ),
@@ -1045,7 +1047,9 @@ class AudioView:
                 self.player.play(prepared, *play_args[1:])
                 self._youtube_waiting = False
                 self._last_set_volume = self.volume
-                self._set_download_status("Download complete")
+                self._set_download_status(
+                    f"Download complete: {self._track_display_name(path)}"
+                )
         except _DownloadCancelled:
             return
         except (OSError, RuntimeError, ValueError) as exc:
@@ -1057,7 +1061,9 @@ class AudioView:
                     self._download_warnings.append(
                         f"Audio playback unavailable: {exc}"
                     )
-                    self._set_download_status("Download failed")
+                    self._set_download_status(
+                        f"Download failed: {self._track_display_name(path)}"
+                    )
         finally:
             with self._worker_lock:
                 if self._current_download_cancel is cancel_event:
@@ -1075,7 +1081,9 @@ class AudioView:
             self.player.prepare_youtube_audio(
                 path,
                 progress=lambda stage, percent: (
-                    self._report_track_progress(stage, percent, position, total)
+                    self._report_track_progress(
+                        stage, percent, position, total, path
+                    )
                     if not cancel_event.is_set()
                     else None
                 ),
@@ -1086,7 +1094,9 @@ class AudioView:
                     not cancel_event.is_set()
                     and self._preload_cancel is cancel_event
                 ):
-                    self._set_download_status("Download complete")
+                    self._set_download_status(
+                        f"Download complete: {self._track_display_name(path)}"
+                    )
         except _DownloadCancelled:
             return
         except (OSError, RuntimeError, ValueError) as exc:
@@ -1095,7 +1105,9 @@ class AudioView:
                     self._download_warnings.append(
                         f"Audio preload unavailable: {exc}"
                     )
-                    self._set_download_status("Download failed")
+                    self._set_download_status(
+                        f"Download failed: {self._track_display_name(path)}"
+                    )
         finally:
             with self._worker_lock:
                 if self._preload_cancel is cancel_event:
@@ -1118,17 +1130,33 @@ class AudioView:
         worker.start()
 
     def _report_track_progress(
-        self, stage: str, percent: int | None, position: int, total: int
+        self,
+        stage: str,
+        percent: int | None,
+        position: int,
+        total: int,
+        path: str,
     ) -> None:
+        name = self._track_display_name(path)
         if stage == "Downloading":
             message = (
-                f"Downloading track {position}/{total} — {percent}%"
+                f"Downloading {position}/{total} {name} — {percent}%"
                 if percent is not None
-                else f"Downloading track {position}/{total}"
+                else f"Downloading {position}/{total} {name}"
             )
+        elif stage == "Download complete":
+            message = f"Download complete: {name}"
+        elif stage == "Download failed — retrying":
+            message = f"Retrying download: {name}"
         else:
-            message = stage
+            message = f"{stage}: {name}"
         self._set_download_status(message)
+
+    @staticmethod
+    def _track_display_name(path: str) -> str:
+        if is_youtube_url(path):
+            return extract_youtube_video_id(path)
+        return os.path.basename(path) or path
 
     def _set_download_status(self, message: str) -> None:
         with self._worker_lock:

@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import datetime
 import shutil
 import shlex
+import time
 from typing import Callable
 
 from audio_view import AudioView
@@ -41,6 +42,7 @@ class ApplicationController:
         self.settings = settings
         self._last_music_hour = 0
         self._runtime_sound_enabled = False
+        self._last_fireworks_refresh = 0.0
 
     def run(
         self,
@@ -75,38 +77,39 @@ class ApplicationController:
                     self.audio_view.playback_status,
                     self.audio_view.display_volume,
                 )
-            if audio_active or self.queue_view is not None:
-                run_with_updates = getattr(
-                    self.countdown_runner, "run_with_updates", None
-                )
-                if callable(run_with_updates):
-                    completed = run_with_updates(
-                        timespec,
-                        (
-                            self.queue_view.countdown_title(
-                                event_name,
-                                shutil.get_terminal_size((80, 24)).columns,
-                            )
-                            if self.queue_view is not None
-                            else event_name
-                        ),
-                        self._audio_update,
+            completed = self.countdown_runner.run_with_updates(
+                timespec,
+                (
+                    self.queue_view.countdown_title(
+                        event_name,
+                        shutil.get_terminal_size((80, 24)).columns,
                     )
-                else:
-                    completed = self.countdown_runner.run(timespec, event_name)
-            else:
-                completed = self.countdown_runner.run(timespec, event_name)
+                    if self.queue_view is not None
+                    else event_name
+                ),
+                lambda elapsed, remaining: self._countdown_update(
+                    event_name, elapsed, remaining
+                ),
+            )
             if not completed:
                 return False
             audio_active = self.audio_view is not None and self.audio_view.active
             if audio_active:
                 self.audio_view.celebrate()
             if self.fireworks_enabled:
-                self.view.animate(
-                    event_name,
-                    self.fireworks,
-                    sound=self._runtime_sound_enabled if not audio_active else False,
-                )
+                if self.queue_view is not None and self.audio_view is not None:
+                    self.view.animate(
+                        event_name,
+                        self.fireworks,
+                        sound=self._runtime_sound_enabled if not audio_active else False,
+                        on_frame=self._fireworks_update,
+                    )
+                else:
+                    self.view.animate(
+                        event_name,
+                        self.fireworks,
+                        sound=self._runtime_sound_enabled if not audio_active else False,
+                    )
             return True
         finally:
             try:
@@ -127,14 +130,13 @@ class ApplicationController:
         """Coordinate time-based audio events without owning audio playback."""
         if self.audio_view is None:
             return None
-        self.audio_view.check_playback()
         if self.queue_view is not None:
-            download_status = self.audio_view.consume_download_status()
-            if download_status is not None:
-                self.queue_view.message(download_status)
+            self._refresh_queue_panel()
             command = self.queue_view.poll()
             if command and not self._handle_queue_command(command):
                 return False
+        else:
+            self.audio_view.check_playback()
         hour = int(elapsed // 3600)
         while self._last_music_hour < hour:
             self._last_music_hour += 1
@@ -144,6 +146,37 @@ class ApplicationController:
         self.audio_view.update_transition()
         self.audio_view.final_countdown(remaining)
         return None
+
+    def _countdown_update(
+        self, event_name: str, elapsed: float, remaining: int | None
+    ) -> bool | None:
+        result = self._audio_update(elapsed, remaining)
+        if result is False:
+            return False
+        if remaining is not None:
+            self.view.render_countdown(event_name, remaining)
+        return result
+
+    def _fireworks_update(self) -> None:
+        if self.audio_view is None or self.queue_view is None:
+            return
+        now = time.monotonic()
+        if now - self._last_fireworks_refresh < 0.1:
+            return
+        self._last_fireworks_refresh = now
+        self._refresh_queue_panel()
+
+    def _refresh_queue_panel(self) -> None:
+        if self.audio_view is None or self.queue_view is None:
+            return
+        self.audio_view.check_playback()
+        download_status = self.audio_view.consume_download_status()
+        self.queue_view.display(
+            self.audio_view.queue,
+            self.audio_view.playback_status,
+            self.audio_view.display_volume,
+            download_status,
+        )
 
     def _handle_queue_command(self, command: str) -> bool:
         """Dispatch one user command; return false when countdown should stop."""
@@ -186,7 +219,7 @@ class ApplicationController:
                     self.queue_view.message("Runtime settings are unavailable.")
                 else:
                     suspend_display = getattr(
-                        self.countdown_runner, "suspend_display", None
+                        self.view, "suspend_display", None
                     )
                     display_context = (
                         suspend_display()

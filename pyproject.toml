@@ -35,9 +35,7 @@ classifiers = [
     "Topic :: Games/Entertainment",
     "Topic :: Utilities"
 ]
-dependencies = [
-    "termdown"
-]
+dependencies = []
 
 [project.optional-dependencies]
 youtube = ["yt-dlp"]

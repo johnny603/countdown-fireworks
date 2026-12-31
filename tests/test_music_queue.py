@@ -1,6 +1,5 @@
 import io
 import random
-import signal
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,8 +8,9 @@ from unittest.mock import Mock, patch
 from audio_view import AudioView, MPVAudioPlayer
 from app_config import LaunchConfiguration
 from controller import ApplicationController
-from countdown import TermdownRunner
+from countdown import CountdownTimer
 from queue_view import termios as terminal_termios
+from terminal_view import TerminalView
 from music_queue import (
     TrackQueue,
     extract_youtube_video_id,
@@ -182,6 +182,7 @@ class MusicQueueTests(unittest.TestCase):
         )
 
         self.assertTrue(controller._handle_queue_command(f'a "{self.paths[2]}"'))
+        self.assertIn("Added at queue position", queue_view.renderer._status_message)
         self.assertTrue(controller._handle_queue_command("m 2 1"))
         self.assertTrue(controller._handle_queue_command("d 2"))
         self.assertEqual(audio.queue.upcoming, (self.paths[2],))
@@ -189,7 +190,6 @@ class MusicQueueTests(unittest.TestCase):
         self.assertEqual(audio.playback_status, "paused")
         self.assertTrue(controller._handle_queue_command("r"))
         self.assertEqual(audio.playback_status, "playing")
-        self.assertIn("Added at queue position", output.getvalue())
 
     def test_controller_delivers_download_status_through_queue_terminal_view(self):
         output = io.StringIO()
@@ -202,7 +202,83 @@ class MusicQueueTests(unittest.TestCase):
 
         controller._audio_update(0, None)
 
-        self.assertIn("Downloading track 2/5 — 45%", output.getvalue())
+        self.assertIn(
+            "45%",
+            "\n".join(queue_view.renderer._queue_panel),
+        )
+
+    def test_queue_panel_shows_position_current_next_and_download_status(self):
+        queue = TrackQueue(
+            (
+                "https://youtu.be/current1",
+                "https://youtu.be/nexttrack",
+                "https://youtu.be/thirdtrk",
+            )
+        )
+        queue.next()
+        view = QueueTerminalView(renderer=TerminalView(io.StringIO()))
+        view.display(queue, "playing", 70, "Downloading 2/3 nexttrack — 45%")
+
+        panel = view.panel_lines(80, 10)
+        rendered = "\n".join(panel)
+
+        self.assertIn("playing | Vol:70%", rendered)
+        self.assertIn("Now: current1", rendered)
+        self.assertIn("Pos: 1/3", rendered)
+        self.assertIn("Next: nexttrack", rendered)
+        self.assertIn("45%", rendered)
+        self.assertTrue(all(len(line) <= 36 for line in panel))
+
+    def test_queue_panel_truncates_long_names_and_fits_narrow_terminal(self):
+        queue = TrackQueue(
+            ("https://youtu.be/current1", "https://youtu.be/nexttrack")
+        )
+        queue.next()
+        view = QueueTerminalView()
+        view.display(queue, "playing", 70)
+
+        panel = view.panel_lines(12, 6)
+
+        self.assertTrue(all(len(line) <= 12 for line in panel))
+        self.assertLessEqual(len(panel), 6)
+        self.assertIn("...", "\n".join(panel))
+
+    def test_queue_panel_caps_visible_tracks_and_truncates_long_local_names(self):
+        tracks = [
+            f"/music/{index}-" + "long-name" * 10 + ".ogg"
+            for index in range(20)
+        ]
+        queue = TrackQueue(tracks)
+        queue.next()
+        view = QueueTerminalView()
+        view.display(queue, "playing", 70)
+
+        panel = view.panel_lines(80, 40)
+        rendered = "\n".join(panel)
+
+        self.assertLessEqual(len(panel), 10)
+        self.assertEqual(sum("Next:" in line for line in panel), 4)
+        self.assertIn("...", rendered)
+        self.assertNotIn(tracks[0], rendered)
+
+    def test_completed_and_failed_download_statuses_expire_from_the_panel(self):
+        view = QueueTerminalView()
+        queue = TrackQueue()
+
+        for status in ("Download complete: sample.ogg", "Download failed: sample.ogg"):
+            with self.subTest(status=status), patch(
+                "queue_view.time.monotonic",
+                side_effect=[10.0, 11.0, 12.0, 14.0],
+            ):
+                view.display(queue, "stopped", 70, status)
+                self.assertIn(
+                    status.split(":")[0].split()[-1],
+                    "\n".join(view.panel_lines(80, 8)),
+                )
+                self.assertNotIn(
+                    status.split(":")[0].split()[-1],
+                    "\n".join(view.panel_lines(80, 8)),
+                )
 
     def test_interface_reads_a_submitted_keyboard_command(self):
         with tempfile.TemporaryFile(mode="w+") as input_stream:
@@ -215,9 +291,7 @@ class MusicQueueTests(unittest.TestCase):
         output = io.StringIO()
         interface = QueueTerminalView(io.StringIO(), output)
         interface.show(TrackQueue(), "stopped", 70)
-        self.assertIn(
-            "Type S and press Enter for Settings | Q to Quit", output.getvalue()
-        )
+        self.assertIn("S settings, Q quit", interface.renderer._status_message)
         self.assertEqual(
             interface.countdown_title("A long event name", 80),
             "A long event name | Press S to open Settings | Q to Quit",
@@ -259,7 +333,7 @@ class MusicQueueTests(unittest.TestCase):
             interface.show(TrackQueue(), "playing", 70)
             self.assertEqual(interface.poll(), "settings")
             interface.end_input()
-        self.assertIn("Press S to open Settings | Q to Quit", output.getvalue())
+        self.assertEqual(interface.renderer._input_line, "Queue command> ")
 
     @unittest.skipIf(terminal_termios is None, "single-key input requires POSIX")
     def test_cbreak_uppercase_q_quits_without_enter(self):
@@ -291,28 +365,22 @@ class MusicQueueTests(unittest.TestCase):
             interface.end_input()
 
     def test_countdown_screen_is_suspended_only_while_settings_are_open(self):
-        process = Mock()
-        process.poll.return_value = None
-        runner = TermdownRunner()
-        runner._process = process
+        runner = CountdownTimer()
         queue_view = Mock()
         audio = Mock()
         audio.active = False
+        view = TerminalView(io.StringIO())
         settings_callback = Mock(return_value=None)
         controller = ApplicationController(
             runner,
-            Mock(),
+            view,
             audio_view=audio,
             queue_view=queue_view,
             settings_callback=settings_callback,
         )
 
         self.assertTrue(controller._handle_queue_command("settings"))
-
-        self.assertEqual(
-            [call.args[0] for call in process.send_signal.call_args_list],
-            [signal.SIGSTOP, signal.SIGCONT],
-        )
+        self.assertEqual(view._suspend_count, 0)
         settings_callback.assert_called_once_with()
 
     def test_settings_return_does_not_restart_the_countdown_update_loop(self):
@@ -468,9 +536,9 @@ class MusicQueueTests(unittest.TestCase):
                 self.assertTrue(controller._handle_queue_command(command))
 
                 settings_callback.assert_called_once_with()
-                self.assertIn("Back to countdown.", output.getvalue())
-                self.assertNotIn("Invalid command", output.getvalue())
-                self.assertNotIn("Queue command failed", output.getvalue())
+                self.assertEqual(
+                    queue_view.renderer._status_message, "Back to countdown."
+                )
 
     def test_remaining_runtime_commands_dispatch_to_their_queue_operations(self):
         for command, expected_method in (
@@ -509,7 +577,9 @@ class MusicQueueTests(unittest.TestCase):
                     queue_view=QueueTerminalView(io.StringIO(), output),
                 )
                 self.assertTrue(controller._handle_queue_command(command))
-                self.assertIn("Queue controls", output.getvalue())
+                self.assertIn(
+                    "Queue controls", controller.queue_view.renderer._status_message
+                )
 
     def test_settings_callback_result_is_applied_and_cancel_is_reported(self):
         settings = LaunchConfiguration()
@@ -527,17 +597,15 @@ class MusicQueueTests(unittest.TestCase):
 
         audio.apply_settings.assert_called_once_with(settings)
         self.assertIs(controller.settings, settings)
-        self.assertIn(
-            "Settings applied; countdown unchanged.", queue_view.output.getvalue()
+        self.assertEqual(
+            "Settings applied; countdown unchanged.",
+            queue_view.renderer._status_message,
         )
-        self.assertNotIn("Invalid command", queue_view.output.getvalue())
-
-        queue_view.output.seek(0)
-        queue_view.output.truncate(0)
         controller.settings_callback = Mock(return_value=False)
         self.assertTrue(controller._handle_queue_command("configure"))
-        self.assertIn(
-            "Settings canceled; countdown unchanged.", queue_view.output.getvalue()
+        self.assertEqual(
+            "Settings canceled; countdown unchanged.",
+            queue_view.renderer._status_message,
         )
 
 

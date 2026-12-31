@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr
 from datetime import datetime, timezone
 import io
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,12 +11,20 @@ from controller import ApplicationController
 from event import Event
 from firework_engine import FireworkEngine
 from launch import main
+from music_queue import TrackQueue
+from queue_view import QueueTerminalView
 from terminal_view import TerminalView
 
 
 class ApplicationControllerTests(unittest.TestCase):
     def setUp(self):
         self.runner = Mock()
+        self.runner.run_with_updates.side_effect = (
+            lambda _duration, _title, callback: (
+                callback(0, 10),
+                self.runner.run.return_value,
+            )[-1]
+        )
         self.view = Mock()
         self.controller = ApplicationController(
             self.runner,
@@ -31,7 +40,8 @@ class ApplicationControllerTests(unittest.TestCase):
     def test_date_event_is_converted_and_celebrated_when_countdown_completes(self):
         self.runner.run.return_value = True
         self.assertTrue(self.controller.run(self.event, sound=True))
-        self.runner.run.assert_called_once_with("10", "Launch")
+        self.runner.run_with_updates.assert_called_once()
+        self.assertEqual(self.runner.run_with_updates.call_args.args[:2], ("10", "Launch"))
         self.view.animate.assert_called_once_with(
             "Launch", self.controller.fireworks, sound=True
         )
@@ -46,7 +56,8 @@ class ApplicationControllerTests(unittest.TestCase):
         self.assertFalse(
             self.controller.run(duration="10m", event_name="Party")
         )
-        self.runner.run.assert_called_once_with("10m", "Party")
+        self.runner.run_with_updates.assert_called_once()
+        self.assertEqual(self.runner.run_with_updates.call_args.args[:2], ("10m", "Party"))
 
     def test_missing_countdown_configuration_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "event or a duration"):
@@ -82,6 +93,68 @@ class TerminalViewTests(unittest.TestCase):
         output.truncate(0)
         view._draw(engine, 20, 8, ["EVENT"])
         self.assertEqual(output.getvalue(), "")
+
+    def test_countdown_frame_resizes_and_keeps_panel_out_of_title_row(self):
+        output = io.StringIO()
+        view = TerminalView(output=output)
+        view.set_queue_panel(["+--------+", "| Queue  |", "+--------+"])
+        with patch(
+            "terminal_view.shutil.get_terminal_size",
+            side_effect=[
+                os.terminal_size((18, 5)),
+                os.terminal_size((12, 4)),
+            ],
+        ):
+            view.render_countdown("A very long event name", 65)
+            self.assertEqual(len(view._previous_frame), 5)
+            self.assertTrue(all(len(line) == 18 for line in view._previous_frame))
+            self.assertIn("01:05", view._previous_frame[0])
+            self.assertIn("+--------+", view._previous_frame[1])
+            view.render_countdown("Launch", 64)
+        self.assertEqual(len(view._previous_frame), 4)
+        self.assertTrue(all(len(line) == 12 for line in view._previous_frame))
+
+    def test_countdown_and_fireworks_updates_share_the_queue_overlay(self):
+        output = io.StringIO()
+        view = TerminalView(output=output)
+        queue = TrackQueue(
+            ("https://youtu.be/current1", "https://youtu.be/nexttrack")
+        )
+        queue.next()
+        audio = Mock()
+        audio.active = False
+        audio.queue = queue
+        audio.playback_status = "playing"
+        audio.display_volume = 70
+        audio.consume_download_status.side_effect = [
+            "Downloading 2/2 nexttrack — 45%",
+            "Download complete: nexttrack",
+            None,
+        ]
+        queue_view = QueueTerminalView(renderer=view)
+        queue_view.poll = Mock(return_value=None)
+        controller = ApplicationController(
+            Mock(),
+            view,
+            audio_view=audio,
+            queue_view=queue_view,
+        )
+
+        controller._countdown_update("Launch", 0, 60)
+        first_panel = "\n".join(view._queue_panel)
+        with patch(
+            "controller.time.monotonic",
+            side_effect=[1.0, 1.0, 1.05, 1.05, 1.11, 1.11],
+        ):
+            controller._last_fireworks_refresh = 0.0
+            controller._fireworks_update()
+            controller._fireworks_update()
+            controller._fireworks_update()
+        second_panel = "\n".join(view._queue_panel)
+
+        self.assertIn("45%", first_panel)
+        self.assertIn("Download complete", second_panel)
+        self.assertIn("Launch", output.getvalue())
 
     def test_animation_interruption_restores_cursor_and_exits_cleanly(self):
         output = io.StringIO()
