@@ -1,12 +1,59 @@
 """Launch configuration kept separate from countdown and playback logic."""
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone as datetime_timezone
+import os
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from countdown import parse_timespec_seconds
 from event import Event
 from music_queue import TrackQueue, validate_track_source
+
+
+def local_timezone_name() -> str:
+    """Return the system's configured IANA timezone without guessing UTC."""
+    timezone_env = os.environ.get("TZ", "").removeprefix(":")
+    candidates = [timezone_env] if timezone_env else []
+
+    if not timezone_env:
+        localtime = Path("/etc/localtime")
+        try:
+            resolved = localtime.resolve(strict=True)
+        except OSError:
+            resolved = None
+        if resolved is not None:
+            parts = resolved.parts
+            if "zoneinfo" in parts:
+                candidates.append(
+                    "/".join(parts[parts.index("zoneinfo") + 1 :])
+                )
+
+        try:
+            configured = Path("/etc/timezone").read_text(
+                encoding="utf-8"
+            ).strip()
+        except OSError:
+            configured = ""
+        if configured:
+            candidates.append(configured)
+
+    local_tz = datetime.now().astimezone().tzinfo
+    key = getattr(local_tz, "key", None)
+    if key:
+        candidates.append(key)
+    elif local_tz == datetime_timezone.utc:
+        candidates.append("UTC")
+
+    for candidate in candidates:
+        try:
+            ZoneInfo(candidate)
+        except (ValueError, ZoneInfoNotFoundError):
+            continue
+        return candidate
+    raise RuntimeError(
+        "Unable to determine the system's IANA timezone; supply --timezone."
+    )
 
 
 @dataclass
@@ -15,8 +62,8 @@ class LaunchConfiguration:
 
     event_name: str = "Countdown"
     duration: str = "5m"
-    at: str | None = None
-    timezone: str = "UTC"
+    at: datetime | None = None
+    timezone: str = field(default_factory=local_timezone_name)
     sound_enabled: bool = False
     countdown_sound_enabled: bool = True
     fireworks_sound_enabled: bool = True
@@ -34,6 +81,10 @@ class LaunchConfiguration:
         self._exclude_reserved_tracks()
         if not 0 <= self.volume <= 100:
             raise ValueError("volume must be between 0 and 100.")
+        if self.at is not None and (
+            self.at.tzinfo is None or self.at.utcoffset() is None
+        ):
+            raise ValueError("Event target must include a timezone.")
 
     def validate(self) -> Event | None:
         """Validate all launch settings and return a configured date event."""
@@ -45,10 +96,8 @@ class LaunchConfiguration:
             ZoneInfo(self.timezone)
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"Unknown timezone: {self.timezone}") from exc
-        if self.at:
-            event = Event.from_local_time(
-                self.event_name, self.at, self.timezone
-            )
+        if self.at is not None:
+            event = Event(self.event_name, self.at)
             event.remaining_seconds(datetime.now().astimezone())
             return event
         seconds = parse_timespec_seconds(self.duration)

@@ -6,6 +6,7 @@ from typing import Any
 
 from app_config import LaunchConfiguration
 from dashboard_view import DashboardView
+from event import Event
 
 
 class DashboardController:
@@ -193,7 +194,11 @@ class DashboardController:
         scheduled = self.view.prompt(
             screen,
             "Target date/time ISO (enter '-' for duration)",
-            self.settings.at or "-",
+            (
+                self.settings.at.isoformat(sep=" ")
+                if self.settings.at is not None
+                else "-"
+            ),
         )
         if scheduled is None:
             return "Event editing canceled."
@@ -208,9 +213,17 @@ class DashboardController:
             self.settings.at,
             self.settings.timezone,
         )
+        try:
+            target = (
+                None
+                if scheduled == "-"
+                else Event.from_local_time(name, scheduled, timezone).target
+            )
+        except ValueError as exc:
+            return f"Invalid event settings: {exc}"
         self.settings.event_name = name
         self.settings.duration = duration
-        self.settings.at = None if scheduled == "-" else scheduled
+        self.settings.at = target
         self.settings.timezone = timezone
         try:
             self.settings.validate()

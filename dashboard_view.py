@@ -26,11 +26,16 @@ class DashboardView:
         height, width = screen.getmaxyx()
         confirmation = "Enter applies" if self.return_to_countdown else "Enter confirms"
         exit_hint = "Q returns" if self.return_to_countdown else "Q Quit"
+        schedule = (
+            settings.at.isoformat(sep=" ")
+            if settings.at is not None
+            else settings.duration
+        )
         rows = [
             "MIDNIGHT FIREWORKS - LAUNCH DASHBOARD",
             "",
             f"Event: {settings.event_name}",
-            f"Schedule: {settings.at or settings.duration}",
+            f"Schedule: {schedule}",
             f"Timezone: {settings.timezone}",
             f"Sound effects: {'ON' if settings.sound_enabled else 'OFF'}  [B]",
             f"Ticking: {'ON' if settings.countdown_sound_enabled else 'OFF'}  [K]",
@@ -121,10 +126,15 @@ class DashboardView:
     def show_preview(self, screen: Any, settings: LaunchConfiguration) -> None:
         screen.erase()
         height, width = screen.getmaxyx()
+        schedule = (
+            settings.at.isoformat(sep=" ")
+            if settings.at is not None
+            else settings.duration
+        )
         preview = [
             "PREVIEW - CONFIRM COUNTDOWN",
             f"Event: {settings.event_name}",
-            f"Schedule: {settings.at or settings.duration}",
+            f"Schedule: {schedule}",
             f"Timezone: {settings.timezone}",
             f"Sound: {'ON' if settings.sound_enabled else 'OFF'}",
             f"Ticking: {'ON' if settings.countdown_sound_enabled else 'OFF'}",

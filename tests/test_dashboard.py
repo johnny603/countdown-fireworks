@@ -1,10 +1,12 @@
 import curses
+from datetime import datetime
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
-from app_config import LaunchConfiguration
+from app_config import LaunchConfiguration, local_timezone_name
 from audio_view import AudioView
 from controller import ApplicationController
 from dashboard_controller import DashboardController
@@ -234,6 +236,29 @@ class ConfigurationDashboardTests(unittest.TestCase):
             )
         )
 
+    def test_dashboard_and_preview_show_timezone_and_aware_schedule(self):
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        settings = LaunchConfiguration(
+            at=datetime(2099, 1, 1, tzinfo=ZoneInfo("America/Los_Angeles")),
+            timezone="America/Los_Angeles",
+        )
+        view = DashboardView()
+
+        view.draw(screen, settings, 0, "Ready")
+        view.show_preview(screen, settings)
+
+        displayed_rows = [call.args[2] for call in screen.addnstr.call_args_list]
+        self.assertEqual(
+            displayed_rows.count("Timezone: America/Los_Angeles"), 2
+        )
+        self.assertEqual(
+            displayed_rows.count(
+                "Schedule: 2099-01-01 00:00:00-08:00"
+            ),
+            2,
+        )
+
     @patch("dashboard_controller.curses.wrapper")
     def test_dashboard_test_audio_uses_injected_callback_and_reports_failure(
         self, wrapper
@@ -267,7 +292,58 @@ class ConfigurationDashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "existing audio file"):
             settings.queue.add("https://example.com/song.mp3")
         with self.assertRaisesRegex(ValueError, "future"):
-            LaunchConfiguration(at="2000-01-01 00:00:00").validate()
+            LaunchConfiguration(
+                at=datetime(2000, 1, 1, tzinfo=ZoneInfo("UTC"))
+            ).validate()
+
+    def test_new_configuration_defaults_to_system_timezone(self):
+        settings = LaunchConfiguration()
+        self.assertEqual(settings.timezone, local_timezone_name())
+        self.assertEqual(LaunchConfiguration(timezone="UTC").timezone, "UTC")
+
+    @patch("launch.local_timezone_name", return_value="America/Los_Angeles")
+    def test_cli_uses_local_timezone_by_default_and_preserves_explicit_zone(
+        self, local_timezone
+    ):
+        args = build_parser().parse_args(
+            ["--at", "2027-01-01 00:00:00", "--no-queue-interface"]
+        )
+        settings = _configuration_from_args(args)
+        self.assertEqual(settings.timezone, "America/Los_Angeles")
+        self.assertEqual(
+            settings.at,
+            datetime(2027, 1, 1, tzinfo=ZoneInfo("America/Los_Angeles")),
+        )
+
+        explicit = build_parser().parse_args(
+            [
+                "--at",
+                "2027-01-01 00:00:00",
+                "--timezone",
+                "UTC",
+                "--no-queue-interface",
+            ]
+        )
+        self.assertEqual(_configuration_from_args(explicit).timezone, "UTC")
+        local_timezone.assert_called_once()
+
+    def test_cli_preserves_timezone_aware_schedule_input(self):
+        args = build_parser().parse_args(
+            [
+                "--at",
+                "2027-01-01 00:00:00-08:00",
+                "--timezone",
+                "UTC",
+                "--no-queue-interface",
+            ]
+        )
+        settings = _configuration_from_args(args)
+        self.assertEqual(settings.timezone, "UTC")
+        self.assertEqual(settings.at.utcoffset().total_seconds(), -8 * 3600)
+        self.assertEqual(
+            settings.validate().target.astimezone(ZoneInfo("UTC")),
+            datetime(2027, 1, 1, 8, tzinfo=ZoneInfo("UTC")),
+        )
 
     def test_cli_options_initialize_the_shared_configuration_model(self):
         args = build_parser().parse_args(
@@ -334,7 +410,10 @@ class ConfigurationDashboardTests(unittest.TestCase):
         self.assertIs(DashboardController(settings, view).run(), settings)
         self.assertEqual(settings.event_name, "Graduation")
         self.assertEqual(settings.duration, "30m")
-        self.assertEqual(settings.at, "2099-05-21 10:00:00")
+        self.assertEqual(
+            settings.at,
+            datetime(2099, 5, 21, 10, tzinfo=ZoneInfo("America/Los_Angeles")),
+        )
         self.assertEqual(settings.timezone, "America/Los_Angeles")
 
     def test_audio_disabled_configuration_stays_disabled(self):

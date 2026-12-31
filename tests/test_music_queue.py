@@ -2,8 +2,10 @@ import io
 import random
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 from audio_view import AudioView, MPVAudioPlayer
 from app_config import LaunchConfiguration
@@ -407,7 +409,7 @@ class MusicQueueTests(unittest.TestCase):
             return_value=LaunchConfiguration(
                 event_name="Changed",
                 duration="3h",
-                at="2099-05-21 10:00:00",
+                at=datetime(2099, 5, 21, 10, tzinfo=ZoneInfo("UTC")),
                 fireworks_enabled=False,
                 sound_enabled=True,
             )

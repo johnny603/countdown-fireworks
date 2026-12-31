@@ -32,10 +32,38 @@ class EventTests(unittest.TestCase):
             "Spring event", "2027-06-01 10:00:00", "America/Los_Angeles"
         )
         self.assertEqual(event.target.utcoffset().total_seconds(), -7 * 3600)
+        self.assertEqual(
+            event.target.astimezone(timezone.utc),
+            datetime(2027, 6, 1, 17, tzinfo=timezone.utc),
+        )
         with self.assertRaisesRegex(ValueError, "does not exist"):
             Event.from_local_time(
                 "Missing hour", "2027-03-14 02:30:00", "America/New_York"
             )
+
+    def test_utc_target_and_timezone_aware_input_keep_their_absolute_time(self):
+        utc_event = Event.from_local_time(
+            "UTC event", "2027-01-01 00:00:00", "UTC"
+        )
+        self.assertEqual(
+            utc_event.target, datetime(2027, 1, 1, tzinfo=timezone.utc)
+        )
+
+        aware_event = Event.from_local_time(
+            "Offset event", "2027-01-01 00:00:00-08:00", "UTC"
+        )
+        self.assertEqual(aware_event.target.utcoffset().total_seconds(), -8 * 3600)
+        self.assertEqual(
+            aware_event.target.astimezone(timezone.utc),
+            datetime(2027, 1, 1, 8, tzinfo=timezone.utc),
+        )
+
+    def test_remaining_time_uses_absolute_instants_across_dst_transition(self):
+        event = Event.from_local_time(
+            "Spring event", "2027-03-14 03:00:00", "America/Los_Angeles"
+        )
+        now = datetime(2027, 3, 14, 1, 59, 30, tzinfo=ZoneInfo("America/Los_Angeles"))
+        self.assertEqual(event.remaining_seconds(now), 30)
 
     def test_ambiguous_time_uses_first_occurrence(self):
         event = Event.from_local_time(

@@ -5,7 +5,7 @@ import sys
 from collections.abc import Callable
 
 from audio_view import AfplayPlayer, AudioView
-from app_config import LaunchConfiguration
+from app_config import LaunchConfiguration, local_timezone_name
 from controller import ApplicationController
 from countdown import CountdownTimer
 from event import Event
@@ -36,8 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--event", default="Countdown", help="event name")
     parser.add_argument(
         "--timezone",
-        default="UTC",
-        help="IANA timezone for a local --at datetime (default: UTC)",
+        help="IANA timezone for a local --at datetime (default: system local timezone)",
     )
     parser.add_argument(
         "--sound",
@@ -146,11 +145,19 @@ def _configuration_from_args(
 ) -> LaunchConfiguration:
     """Translate legacy CLI values into the same model used by the dashboard."""
     duration = args.duration or args.legacy_duration or "5m"
+    timezone = (
+        local_timezone_name() if args.timezone is None else args.timezone
+    )
+    event_time = (
+        Event.from_local_time(args.event, args.at, timezone).target
+        if args.at
+        else None
+    )
     return LaunchConfiguration(
         event_name=args.event,
         duration=duration,
-        at=args.at,
-        timezone=args.timezone,
+        at=event_time,
+        timezone=timezone,
         sound_enabled=args.sound and not args.mute,
         music_enabled=(
             not args.mute

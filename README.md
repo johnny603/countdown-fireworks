@@ -92,9 +92,11 @@ The dashboard uses single-key controls:
 | `Q` | Quit the dashboard |
 
 The dashboard starts with a five-minute `Countdown` event, music and sound
-disabled, shuffle disabled, fireworks enabled, and volume at 70%. Event times
-must be future ISO datetimes in the selected IANA timezone. The dashboard
-validates settings before preview and again before launch.
+disabled, shuffle disabled, fireworks enabled, and volume at 70%. New event
+times without an explicit timezone use the system's local IANA timezone, which
+is shown in the dashboard and preview. Event times must be future ISO datetimes
+in the selected IANA timezone. The dashboard validates settings before preview
+and again before launch.
 
 Schedule an event in a timezone:
 
@@ -105,7 +107,7 @@ python launch.py \
   --timezone "America/Los_Angeles"
 ```
 
-`--at` accepts an ISO-format datetime. If it has no UTC offset, it is interpreted in `--timezone` (UTC by default). If it includes an offset, that offset determines the instant. A nonexistent local time during a daylight-saving transition is rejected; an ambiguous time uses its first occurrence. Dates in the past are rejected.
+`--at` accepts an ISO-format datetime. If it has no UTC offset, it is interpreted in `--timezone` (the system's local IANA timezone by default). If it includes an offset, that offset determines the instant and is retained. A nonexistent local time during a daylight-saving transition is rejected; an ambiguous time uses its first occurrence. Dates in the past are rejected.
 
 Enable ticking/bell effects and configure a queue of hourly background tracks:
 

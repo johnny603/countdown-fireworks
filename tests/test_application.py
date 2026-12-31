@@ -46,6 +46,21 @@ class ApplicationControllerTests(unittest.TestCase):
             "Launch", self.controller.fireworks, sound=True
         )
 
+    def test_local_event_countdown_uses_its_absolute_target_timestamp(self):
+        self.runner.run.return_value = False
+        event = Event.from_local_time(
+            "New Year", "2027-01-01 00:00:00", "America/Los_Angeles"
+        )
+        controller = ApplicationController(
+            self.runner,
+            self.view,
+            now=lambda: datetime(2027, 1, 1, 7, 59, 30, tzinfo=timezone.utc),
+        )
+
+        self.assertFalse(controller.run(event))
+        self.runner.run_with_updates.assert_called_once()
+        self.assertEqual(self.runner.run_with_updates.call_args.args[0], "30")
+
     def test_interrupted_countdown_does_not_start_fireworks(self):
         self.runner.run.return_value = False
         self.assertFalse(self.controller.run(self.event))
