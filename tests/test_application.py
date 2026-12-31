@@ -1,6 +1,8 @@
 from contextlib import redirect_stderr
 from datetime import datetime, timezone
 import io
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -100,6 +102,28 @@ class CommandLineTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             result = main(["--duration", "10s"])
         self.assertEqual(result, 1)
+
+    def test_unavailable_audio_backend_does_not_block_countdown_or_fireworks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            track = Path(directory) / "track.wav"
+            track.touch()
+            application = Mock()
+            application.run.return_value = True
+            with patch("launch._interactive_terminal", return_value=False), patch(
+                "launch.AfplayPlayer",
+                side_effect=RuntimeError(
+                    "afplay music playback is available only on macOS."
+                ),
+            ), patch(
+                "launch.ApplicationController", return_value=application
+            ) as controller:
+                result = main(
+                    ["--duration", "1s", "--music", "--track", str(track)]
+                )
+
+        self.assertEqual(result, 0)
+        self.assertTrue(controller.call_args.kwargs["fireworks_enabled"])
+        application.run.assert_called_once()
 
 
 if __name__ == "__main__":

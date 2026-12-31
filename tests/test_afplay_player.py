@@ -24,6 +24,11 @@ class AfplayPlayerTests(unittest.TestCase):
         self.process.pid = 1234
         self.process.poll.return_value = None
 
+    def test_default_afplay_player_is_unavailable_outside_macos(self):
+        with patch("audio_view.sys.platform", "linux"):
+            with self.assertRaisesRegex(RuntimeError, "only on macOS"):
+                AfplayPlayer()
+
     @staticmethod
     def ytdlp_module(download=None):
         class FakeYoutubeDL:

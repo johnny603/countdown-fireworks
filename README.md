@@ -17,11 +17,13 @@ A lightweight, terminal-native event countdown that uses [`termdown`](https://gi
 ## Requirements
 
 - Python 3.10 or later
-- `termdown`
-- macOS built-in `afplay` for music (YouTube playback also needs `yt-dlp`)
+- `termdown` (installed as a required Python dependency)
+- macOS built-in `afplay` for music; YouTube playback also needs optional `yt-dlp`
 - A terminal that supports cursor movement for animation; ANSI colors are optional
 
 ## Installation
+
+Install from a source checkout:
 
 ```bash
 git clone https://github.com/johnny603/countdown-fireworks.git
@@ -29,13 +31,38 @@ cd countdown-fireworks
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install termdown yt-dlp
+python -m pip install .
+```
+
+To enable YouTube audio, install the optional extra in the same environment:
+
+```bash
+python -m pip install '.[youtube]'
 ```
 
 `termdown` is the countdown engine. `yt-dlp` is only used for YouTube audio;
-local audio playback uses macOS's built-in `afplay`. No Homebrew, Xcode, or
-`mpv` installation is required. On non-macOS platforms the countdown and
-fireworks still work, but this audio backend is unavailable.
+local audio playback uses macOS's built-in `afplay`. On unsupported platforms,
+countdowns and fireworks remain available without music playback. After
+installation, use the `countdown-fireworks` command or `python launch.py`.
+
+### Homebrew (planned)
+
+Homebrew support is planned, but is not available until a formula is added to
+the tap. Once that formula exists, the intended installation will be:
+
+```bash
+brew tap johnny603/tap
+brew install countdown-fireworks
+```
+
+The formula should install the package and its required Python dependencies in
+a Homebrew-managed virtual environment. For `termdown` 2.0.1, declare formula
+resources for `termdown` and its dependency tree: `art`, `pillow`,
+`python-dateutil`, and `python-dateutil`'s current transitive dependency
+`tzdata`. Pin each resource and use verified upstream checksums rather than
+resolving packages during installation. Refresh this resource list if the
+formula selects different dependency versions.
+`yt-dlp` is optional and should not be required by the base formula.
 
 ## Usage
 
@@ -281,7 +308,7 @@ Contributions and suggestions are welcome. Keep the application terminal-native,
 
 ## License
 
-This checkout does not contain a `LICENSE` file, so redistribution and licensing terms have not been specified.
+This project is distributed under the MIT License; see [LICENSE](LICENSE).
 
 ## Future Improvements
 

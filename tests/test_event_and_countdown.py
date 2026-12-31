@@ -52,10 +52,18 @@ class EventTests(unittest.TestCase):
 
 
 class TermdownRunnerTests(unittest.TestCase):
+    def test_default_runner_prefers_termdown_in_current_python_environment(self):
+        with patch("countdown.sys.executable", "/venv/bin/python"), patch(
+            "countdown.shutil.which", return_value="/venv/bin/termdown"
+        ) as which:
+            runner = TermdownRunner()
+        self.assertEqual(runner.executable, "/venv/bin/termdown")
+        which.assert_called_once_with("termdown", path="/venv/bin")
+
     @patch("countdown.subprocess.run")
     def test_zero_exit_means_natural_completion(self, run):
         run.return_value.returncode = 0
-        self.assertTrue(TermdownRunner().run("10", "Launch"))
+        self.assertTrue(TermdownRunner(executable="termdown").run("10", "Launch"))
         self.assertEqual(
             run.call_args.args[0],
             ["termdown", "--no-bell", "--title", "Launch", "10"],

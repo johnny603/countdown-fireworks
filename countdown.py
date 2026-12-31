@@ -2,9 +2,12 @@
 
 from contextlib import contextmanager
 import math
+import os
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from typing import Iterator, Protocol
@@ -51,7 +54,13 @@ class CountdownRunner(Protocol):
 class TermdownRunner:
     """Run termdown as the application's countdown engine."""
 
-    def __init__(self, executable: str = "termdown") -> None:
+    def __init__(self, executable: str | None = None) -> None:
+        if executable is None:
+            executable = (
+                shutil.which("termdown", path=os.path.dirname(sys.executable))
+                or shutil.which("termdown")
+                or "termdown"
+            )
         self.executable = executable
         self._process: subprocess.Popen[bytes] | None = None
 
